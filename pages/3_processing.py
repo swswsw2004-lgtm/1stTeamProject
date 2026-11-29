@@ -9,7 +9,8 @@
 
 사용하는 모듈
 - 역할1 core.auth.require_login       : 로그인 안 했으면 화면 멈춤
-- 역할2 core.dicom_io                 : 시리즈 찾기(find_series), 3D 볼륨 읽기(load_series)
+- 역할2 core.dicom_io                 : 시리즈 찾기(find_series)
+- 역할3 core.cache                    : CT 볼륨 공유 캐시 load_volume_cached (뷰어와 같이 씀, 최대 2개)
 - 역할3 core.processing               : window_to_uint8, run_algorithm, ALGORITHMS(파라미터 범위)
 - 역할3 core.roi                      : ROI 통계(평균·표준편차·분산·면적 mm²)와 히스토그램
 - 역할3 core.history                  : 처리 이력 저장(권한·중복 확인)·조회·재현
@@ -20,7 +21,8 @@ import pandas as pd
 import streamlit as st
 
 from core.auth import require_login
-from core.dicom_io import DicomLoadError, find_series, load_series
+from core.cache import load_volume_cached
+from core.dicom_io import DicomLoadError, find_series
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.cases import FirestoreCaseStore, list_cases
 from core.firebase import get_db
@@ -68,10 +70,6 @@ def scan_ct_series(root):
     ]
 
 
-@st.cache_resource(max_entries=2, show_spinner="CT 시리즈를 읽는 중입니다...")
-def load_ct(files):
-    """CT 한 시리즈를 3D 볼륨(HU)으로 읽는다. 약 280MB라 최근 2개만 메모리에 둔다."""
-    return load_series(list(files))
 
 
 def param_widget(name, spec, key):
@@ -131,7 +129,7 @@ with st.sidebar:
     )
 
 try:
-    ct = load_ct(series["files"])
+    ct = load_volume_cached(series["files"])   # 뷰어와 같은 캐시 (앱 전체 CT 최대 2개)
 except DicomLoadError as e:
     st.error(str(e))
     st.stop()
