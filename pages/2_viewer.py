@@ -15,7 +15,8 @@ import streamlit as st
 
 from core.auth import require_login
 from core.cases import FirestoreCaseStore, list_cases
-from core.dicom_io import DicomLoadError, load_rtstruct, load_series
+from core.cache import load_rtstruct_cached, load_volume_cached
+from core.dicom_io import DicomLoadError
 from core.firebase import get_db
 from core.fusion import (
     PET_COLORMAPS,
@@ -69,18 +70,16 @@ def series_files(file_path: str) -> list[str]:
     return [str(p) for p in sorted(folder.iterdir()) if p.is_file()]
 
 
-@st.cache_resource(max_entries=4, show_spinner="영상을 읽는 중입니다 (CT 267장은 처음 한 번 10~20초)...")
 def open_series(file_path: str):
-    """3D 볼륨으로 읽기 (역할2 core.dicom_io: 위치 정렬 + 슬라이스별 HU 변환). 같은 시리즈는 다시 읽지 않음."""
-    return load_series(series_files(file_path))
+    """3D 볼륨으로 읽기 (위치 정렬 + 슬라이스별 HU 변환).
+    캐시는 역할3 core.cache의 앱 공용 캐시를 쓴다 → 뷰어·영상처리 화면을 합쳐 볼륨 최대 2개 (서버 RAM 2GiB)."""
+    return load_volume_cached(tuple(series_files(file_path)))
 
-
-@st.cache_resource(max_entries=4, show_spinner=False)
 def open_rtstruct(file_path: str):
     files = series_files(file_path)
     if not files:
         raise DicomLoadError("RTSTRUCT 파일이 없습니다.")
-    return load_rtstruct(files[0])
+    return load_rtstruct_cached(files[0])
 
 
 def label(d: dict) -> str:
