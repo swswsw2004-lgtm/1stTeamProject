@@ -10,10 +10,10 @@ import core.cache as cache
 
 @pytest.fixture
 def series(tmp_path):
-    """샘플 CT로 3장짜리 시리즈 3개를 만든다."""
+    """샘플 CT로 3장짜리 시리즈를 (최대 개수 + 1)개 만든다."""
     base = pydicom.dcmread(get_testdata_file("CT_small.dcm"))
     out = []
-    for s in range(3):
+    for s in range(cache.MAX_VOLUMES + 1):
         files = []
         for i in range(3):
             ds = copy.deepcopy(base)
@@ -47,8 +47,8 @@ def test_최대_개수를_넘으면_오래된것부터_버림(series, monkeypatc
     calls = []
     real = cache.load_series
     monkeypatch.setattr(cache, "load_series", lambda f: calls.append(tuple(f)) or real(f))
-    for s in series:                       # 3개 읽기 → 최대 2개라 첫 번째는 버려짐
+    for s in series:                      # 최대 개수보다 1개 더 읽기 → 첫 번째는 버려짐
         cache.load_volume_cached(s)
     cache.load_volume_cached(series[0])   # 다시 읽어야 함
-    assert cache.MAX_VOLUMES == 2
+    assert cache.MAX_VOLUMES == 3
     assert calls.count(series[0]) == 2
