@@ -3,7 +3,8 @@
 담당: 역할3 (만들기) · 역할2 (뷰어 적용)
 위치: core/cache.py
 
-서버 RAM이 2GiB라서 CT 볼륨(267장, 약 280MB)은 앱 전체에서 최근 2개만 메모리에 둔다.
+서버 RAM이 2GiB라서 영상 볼륨은 앱 전체에서 최근 3개만 메모리에 둔다.
+(뷰어 융합이 CT와 PET을 같이 열어 2칸을 쓰므로, 영상처리 화면 CT까지 3칸. PET은 CT보다 훨씬 작다)
 뷰어(2번)와 영상처리(3번)가 이 함수 하나로 읽어야 개수 제한이 앱 전체에 걸린다.
 (core/dicom_io.py, core/viewer.py는 Streamlit 없이 테스트되도록 캐시를 넣지 않고 여기에 모은다)
 
@@ -15,7 +16,7 @@ import streamlit as st
 
 from core.dicom_io import load_rtstruct, load_series
 
-MAX_VOLUMES = 2       # CT 2개 ≈ 560MB. 서버 RAM 2GiB 기준
+MAX_VOLUMES = 3       # 뷰어 CT + PET, 영상처리 CT. 최악(CT 3개)도 약 840MB
 MAX_RTSTRUCTS = 4     # RTSTRUCT는 몇 KB~MB라서 넉넉하게
 
 
