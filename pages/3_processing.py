@@ -5,6 +5,7 @@
 
 흐름: 로그인 확인 → 데이터 폴더에서 CT 시리즈 고르기 → 슬라이스·창(window) 고르기
       → 알고리즘·파라미터 고르기 (Otsu는 ROI도) → 원본/결과 나란히 보기
+      → AI 종양 분할(박스 → MobileSAM, 입력 CT / PET / CT+PET)
       → 정답(RTSTRUCT) 종양 면적·부피 — AI 분할 결과를 평가하는 기준
       → 케이스를 골라 처리 이력 저장 → 이력 목록 · 저장된 설정으로 다시 실행(재현 확인)
 
@@ -14,6 +15,7 @@
 - 역할3 core.cache                    : CT 볼륨 공유 캐시 load_volume_cached (뷰어와 같이 씀, 최대 2개)
 - 역할3 core.processing               : window_to_uint8, run_algorithm, ALGORITHMS(파라미터 범위)
 - 역할3 core.roi                      : ROI 통계(평균·표준편차·분산·면적 mm²)와 히스토그램
+- 역할3 core.ai_seg                   : AI 종양 분할 (MobileSAM ONNX, 박스 프롬프트)
 - 역할3 core.tumor                    : 종양 마스크·면적·부피, PET 평균 (AI 결과 평가 기준)
 - 역할3 core.history                  : 처리 이력 저장(권한·중복 확인)·조회·재현
 - 역할1·2 core.cases / core.images     : 환자 ID로 케이스 찾기, 시리즈 UID로 image_id 찾기
@@ -25,12 +27,13 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core.auth import require_login
+from core.ai_seg import INPUT_MODES, MODEL_NAME, AiSegError, SamOnnx, make_input, pet_to_uint8
 from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.cases import FirestoreCaseStore, list_cases
 from core.firebase import get_db
-from core.fusion import draw_contours, roi_names
+from core.fusion import FusionError, draw_contours, pet_on_ct_slice, roi_names
 from core.history import (FirestoreHistoryStore, HistoryError, check_can_save_history, list_histories,
                           load_result_image, new_request_id, rerun_history, same_result, save_history)
 from core.images import FirestoreImageStore, list_images
@@ -85,6 +88,18 @@ def scan_tumor_series(root, patient_id):
         for s in find_series(root)
         if s.patient_id == patient_id and s.modality in ("PT", "RTSTRUCT")
     ]
+
+
+@st.cache_resource(show_spinner="AI 모델을 불러오는 중입니다...")
+def get_sam():
+    """AI 모델(ONNX)은 앱 전체에서 한 번만 불러온다."""
+    return SamOnnx()
+
+
+@st.cache_resource(max_entries=4, show_spinner="AI가 영상 특징을 계산하는 중입니다 (한 장에 약 1초)...")
+def ai_embedding(series_uid, index, mode, level, width, _image):
+    """같은 장·같은 입력이면 무거운 인코더를 다시 돌리지 않는다. 박스만 바꾸면 빠르게 다시 분할된다."""
+    return get_sam().embed(_image)
 
 
 @st.cache_data(show_spinner="종양 면적·부피를 계산하는 중입니다 (슬라이스 전체를 훑어요)...")
@@ -322,16 +337,89 @@ if roi is not None:
         roi_record["hu_std"] = round(hu_stats["std"], 2)
 
 # ---------------------------------------------------------------
-# 7. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
+# 7. AI 종양 분할 (core/ai_seg.py, MobileSAM ONNX)
 # ---------------------------------------------------------------
-st.subheader("7. 정답 종양 면적·부피 (RTSTRUCT 기준)")
+st.subheader("7. AI 종양 분할")
+st.caption(f"모델: {MODEL_NAME} — 박스 안의 대상을 분할하는 사전학습 모델 "
+           "(github.com/ChaoningZhang/MobileSAM). 위 2번 ROI가 AI에게 주는 박스입니다. 교육용 결과이며 진단에 쓰지 않습니다.")
+others = scan_tumor_series(root, patient)
+pt_list = [d for d in others if d["modality"] == "PT"]
+rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
+ai_on = st.toggle("AI 분할 켜기", value=False, key="ai_on",
+                  help="켜면 지금 슬라이스와 ROI 박스로 AI가 종양 마스크를 추론합니다. 슬라이스를 바꾸면 처음 한 번 약 1초 걸려요.")
+if ai_on:
+    if roi is None:
+        st.info("AI에게 줄 박스가 필요합니다. 위 2번에서 'ROI 사용'을 켜고 종양 주위에 박스를 그려 주세요.")
+    else:
+        modes = INPUT_MODES if pt_list else ("CT",)
+        mode = st.radio("AI 입력 영상", modes, horizontal=True, key="ai_mode",
+                        help="CT+PET: 컬러 3채널에 [CT, PET, CT]. 이 종양은 CT에서 근육과 밝기가 같아 PET을 같이 줄 때 잘 잡힙니다.")
+        try:
+            sam = get_sam()
+            pet8 = None
+            if mode != "CT":
+                pet_vol = load_volume_cached(pt_list[0]["files"])
+                pet_raw, _ = pet_on_ct_slice(ct, pet_vol, idx)
+                pet8 = pet_to_uint8(pet_raw, hu > -300)
+            ai_input = make_input(mode, img, pet8)
+            emb, scale, shape = ai_embedding(series["series_uid"], idx, mode, int(level), int(width), ai_input)
+            ai_mask, ai_score = sam.segment_embedded(emb, scale, shape, roi)
+        except (AiSegError, FusionError) as e:
+            st.info(str(e))
+        else:
+            px_mm2 = ct.pixel_spacing[0] * ct.pixel_spacing[1]
+            # 평가 기준: 재현 실험과 같은 RTstruct_CT의 GTV_Mass (없으면 평가 생략)
+            truth = None
+            ref = next((d for d in rt_list if d["description"] == "RTstruct_CT"), rt_list[0] if rt_list else None)
+            if ref is not None:
+                try:
+                    ref_rt = load_rtstruct_cached(ref["files"][0])
+                    if "GTV_Mass" in roi_names(ref_rt):
+                        truth = mask_on_slice(ref_rt, "GTV_Mass", ct, idx)
+                except TumorError:
+                    truth = None
+            a1, a2 = st.columns(2)
+            with a1:
+                shown = cv2.cvtColor(ai_input, cv2.COLOR_GRAY2RGB) if ai_input.ndim == 2 else ai_input.copy()
+                over = shown.copy()
+                over[ai_mask] = (255, 40, 40)
+                shown = cv2.addWeighted(shown, 0.55, over, 0.45, 0)
+                if truth is not None and truth.any():
+                    cs, _ = cv2.findContours(truth.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                    cv2.drawContours(shown, cs, -1, (0, 255, 0), 1)
+                x, y, w, h = roi
+                cv2.rectangle(shown, (x, y), (x + w - 1, y + h - 1), (255, 255, 0), 1)
+                st.image(shown, caption=f"AI 입력: {mode} · 빨강 = AI 결과 · 초록 = 정답 윤곽 · 노랑 = 박스",
+                         width="stretch")
+            with a2:
+                m1, m2 = st.columns(2)
+                m1.metric("AI 종양 면적", f"{ai_mask.sum() * px_mm2:.0f} mm²", f"{int(ai_mask.sum())} px", delta_color="off")
+                m2.metric("모델 점수", f"{ai_score:.3f}", help="모델이 스스로 매긴 예상 정확도(IoU). 높다고 정답과 맞는 건 아님")
+                if truth is not None and truth.any():
+                    box_mask = np.zeros_like(truth)
+                    box_mask[y:y + h, x:x + w] = True
+                    rows = [{"방법": f"AI ({mode})", **overlap(ai_mask, truth)},
+                            {"방법": "기준값: 박스 전체", **overlap(box_mask, truth)}]
+                    df = pd.DataFrame(rows).rename(columns={"dice": "Dice", "sensitivity": "민감도", "precision": "정밀도"})
+                    st.caption(f"정답({ref['description']} GTV_Mass, 이 장 {truth.sum() * px_mm2:.0f} mm²)과 비교")
+                    st.dataframe(df, hide_index=True)
+                    gain = rows[0]["dice"] - rows[1]["dice"]
+                    if gain < 0.05:
+                        st.warning(f"AI Dice가 박스를 통째로 칠한 것과 비슷합니다(차이 {gain:+.3f}). "
+                                   "종양 경계를 못 잡았을 가능성이 높아요. 입력을 CT+PET으로 바꾸거나 박스를 다시 그려 보세요.")
+                    else:
+                        st.success(f"AI가 박스를 통째로 칠한 것보다 Dice {gain:+.3f} 더 잘 맞췄습니다.")
+                else:
+                    st.caption("이 장에는 정답 윤곽이 없어 정확도는 계산하지 않습니다.")
+
+# ---------------------------------------------------------------
+# 8. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
+# ---------------------------------------------------------------
+st.subheader("8. 정답 종양 면적·부피 (RTSTRUCT 기준)")
 st.caption("데이터에 들어 있는 정답 종양 윤곽(RTSTRUCT)으로 면적과 부피를 계산합니다. "
            "이 값은 AI 분할 결과가 얼마나 맞았는지 비교하는 기준이며, AI 결과가 아닙니다. "
            "교육용 계산값이며 진단에 쓰지 않습니다.")
-others = scan_tumor_series(root, patient)
-rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
-pt_list = [d for d in others if d["modality"] == "PT"]
-if not rt_list:
+if not rt_list:   # others, rt_list, pt_list는 7번에서 이미 읽음
     st.info("이 환자의 RTSTRUCT(종양 윤곽)가 데이터 폴더에 없습니다.")
 else:
     # 재현 실험과 같은 RTstruct_CT를 기본으로 (MRI 기준 T1·T2FS 윤곽은 CT와 좌표계가 달라 맞지 않음)
@@ -379,9 +467,9 @@ else:
                 st.caption(f"이 슬라이스에는 종양 윤곽이 없습니다. 슬라이스 {tm['max_index'] + 1}에서 단면이 가장 큽니다.")
 
 # ---------------------------------------------------------------
-# 8. 처리 이력 저장 · 조회 (core/history.py)
+# 9. 처리 이력 저장 · 조회 (core/history.py)
 # ---------------------------------------------------------------
-st.subheader("8. 처리 이력")
+st.subheader("9. 처리 이력")
 features_rec = {**features, **({"area_mm2": round(area_mm2, 1)} if area_mm2 is not None else {})}
 if roi_record:
     features_rec.update({"roi_hu_mean": roi_record["hu_mean"], "roi_hu_std": roi_record["hu_std"],

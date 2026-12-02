@@ -9,7 +9,8 @@ AI 종양 분할 (박스 프롬프트) — MobileSAM을 ONNX Runtime으로 실�
   측정(가짜 영상 512×512): CPU 2스레드 추론 약 0.9초, 프로세스 최대 메모리 약 530MB, PyTorch 결과와 Dice 0.998
 
 입력과 출력
-  입력: 8비트 흑백 CT 영상(창 적용 후) + 박스 (x, y, 너비, 높이)
+  입력: 8비트 영상(흑백 또는 RGB 3채널) + 박스 (x, y, 너비, 높이)
+        CT+PET은 RGB = [CT, PET, CT]로 넣는다 (make_input 참고)
   출력: 영상과 같은 크기의 True/False 마스크 + 모델이 스스로 매긴 점수(예상 IoU)
 
 모델 출처: MobileSAM (Zhang et al., 2023) https://github.com/ChaoningZhang/MobileSAM
@@ -54,14 +55,15 @@ class SamOnnx:
         self.dec = ort.InferenceSession(str(decoder), so, providers=["CPUExecutionProvider"])
 
     @staticmethod
-    def preprocess(gray: np.ndarray):
-        """흑백 → RGB, 긴 변을 1024로 맞추고 정규화, 1024×1024로 채운다. (입력 텐서, 배율)"""
-        if gray.ndim != 2 or gray.dtype != np.uint8:
-            raise AiSegError("AI 입력은 8비트 흑백 영상이어야 합니다.")
-        h, w = gray.shape
+    def preprocess(image: np.ndarray):
+        """흑백이면 RGB로, 긴 변을 1024로 맞추고 정규화, 1024×1024로 채운다. (입력 텐서, 배율)"""
+        if image.dtype != np.uint8 or not (image.ndim == 2 or (image.ndim == 3 and image.shape[2] == 3)):
+            raise AiSegError("AI 입력은 8비트 흑백 또는 RGB 3채널 영상이어야 합니다.")
+        rgb = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB) if image.ndim == 2 else image
+        h, w = rgb.shape[:2]
         s = INPUT_SIZE / max(h, w)
         nh, nw = int(h * s + 0.5), int(w * s + 0.5)
-        rgb = cv2.resize(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB), (nw, nh), interpolation=cv2.INTER_LINEAR)
+        rgb = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR)
         x = (rgb.astype(np.float32) - MEAN) / STD
         pad = np.zeros((INPUT_SIZE, INPUT_SIZE, 3), np.float32)
         pad[:nh, :nw] = x
@@ -70,7 +72,7 @@ class SamOnnx:
     def embed(self, gray: np.ndarray):
         """영상 특징 계산 (무거운 부분, 같은 장이면 한 번만 하면 됨)."""
         x, s = self.preprocess(gray)
-        return self.enc.run(None, {"image": x})[0], s, gray.shape
+        return self.enc.run(None, {"image": x})[0], s, gray.shape[:2]
 
     def segment_embedded(self, embedding, scale, shape, box):
         """미리 계산한 특징으로 박스 하나를 분할 (가벼운 부분)."""
@@ -91,3 +93,29 @@ class SamOnnx:
     def segment(self, gray: np.ndarray, box):
         emb, s, shape = self.embed(gray)
         return self.segment_embedded(emb, s, shape, box)
+
+
+# ---------------------------------------------------------------
+# 입력 영상 만들기 (CT / PET / CT+PET)
+# ---------------------------------------------------------------
+INPUT_MODES = ("CT+PET", "PET", "CT")
+
+
+def pet_to_uint8(pet: np.ndarray, body: np.ndarray) -> np.ndarray:
+    """PET 값을 8비트로: 몸 안쪽 값의 99.5% 지점을 255로 (아주 밝은 몇 픽셀 때문에 전체가 어두워지지 않게)."""
+    v = np.nan_to_num(pet.astype(np.float32), nan=0.0)
+    top = float(np.percentile(v[body], 99.5)) if body.any() else float(v.max())
+    return np.clip(v / max(top, 1e-6) * 255, 0, 255).astype(np.uint8)
+
+
+def make_input(mode: str, ct8: np.ndarray, pet8: np.ndarray | None = None) -> np.ndarray:
+    """AI에 넣을 영상. CT+PET = RGB [CT, PET, CT] (CT 해부 구조 + PET 대사 정보)."""
+    if mode == "CT":
+        return ct8
+    if pet8 is None:
+        raise AiSegError("이 환자는 PET이 없어 CT 입력만 쓸 수 있습니다.")
+    if mode == "PET":
+        return pet8
+    if mode == "CT+PET":
+        return np.dstack([ct8, pet8, ct8])
+    raise AiSegError(f"알 수 없는 입력 방식입니다: {mode}")

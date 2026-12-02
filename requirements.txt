@@ -8,3 +8,4 @@ firebase-admin
 requests
 pandas
 plotly
+onnxruntime
