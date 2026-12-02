@@ -1,0 +1,93 @@
+"""
+AI 종양 분할 (박스 프롬프트) — MobileSAM을 ONNX Runtime으로 실행
+담당: 역할3
+위치: core/ai_seg.py
+
+왜 ONNX인가
+  서버(CPU, RAM 2GiB, 디스크 여유 약 2.9GB)에는 PyTorch를 깔지 않는다.
+  맥에서 PyTorch로 만든 모델을 ONNX 파일로 바꿔(scripts/export_mobilesam_onnx.py) 서버는 onnxruntime만 쓴다.
+  측정(가짜 영상 512×512): CPU 2스레드 추론 약 0.9초, 프로세스 최대 메모리 약 530MB, PyTorch 결과와 Dice 0.998
+
+입력과 출력
+  입력: 8비트 흑백 CT 영상(창 적용 후) + 박스 (x, y, 너비, 높이)
+  출력: 영상과 같은 크기의 True/False 마스크 + 모델이 스스로 매긴 점수(예상 IoU)
+
+모델 출처: MobileSAM (Zhang et al., 2023) https://github.com/ChaoningZhang/MobileSAM
+  Segment Anything(SAM)의 가벼운 버전. 의료 영상 전용 학습은 아님 → 한계로 보고서에 적기
+
+사용 예:
+    from core.ai_seg import SamOnnx
+    sam = SamOnnx("weights/mobile_sam_encoder.onnx", "weights/mobile_sam_decoder.onnx")
+    mask, score = sam.segment(img_uint8, (x, y, w, h))
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+MODEL_NAME = "MobileSAM (ONNX)"
+ENCODER = Path("weights/mobile_sam_encoder.onnx")
+DECODER = Path("weights/mobile_sam_decoder.onnx")
+INPUT_SIZE = 1024                                   # SAM 인코더 입력 크기
+MEAN = np.array([123.675, 116.28, 103.53], np.float32)
+STD = np.array([58.395, 57.12, 57.375], np.float32)
+
+
+class AiSegError(RuntimeError):
+    """화면에 그대로 보여 줄 한국어 메시지를 담는 오류."""
+
+
+class SamOnnx:
+    def __init__(self, encoder=ENCODER, decoder=DECODER, threads: int = 2):
+        for f in (encoder, decoder):
+            if not Path(f).exists():
+                raise AiSegError(f"AI 모델 파일이 없습니다: {f} (scripts/export_mobilesam_onnx.py로 만들거나 받아 주세요)")
+        try:
+            import onnxruntime as ort
+        except ImportError as e:
+            raise AiSegError("onnxruntime이 설치되어 있지 않습니다. pip install onnxruntime") from e
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads           # 서버 CPU를 다 쓰지 않게
+        self.enc = ort.InferenceSession(str(encoder), so, providers=["CPUExecutionProvider"])
+        self.dec = ort.InferenceSession(str(decoder), so, providers=["CPUExecutionProvider"])
+
+    @staticmethod
+    def preprocess(gray: np.ndarray):
+        """흑백 → RGB, 긴 변을 1024로 맞추고 정규화, 1024×1024로 채운다. (입력 텐서, 배율)"""
+        if gray.ndim != 2 or gray.dtype != np.uint8:
+            raise AiSegError("AI 입력은 8비트 흑백 영상이어야 합니다.")
+        h, w = gray.shape
+        s = INPUT_SIZE / max(h, w)
+        nh, nw = int(h * s + 0.5), int(w * s + 0.5)
+        rgb = cv2.resize(cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB), (nw, nh), interpolation=cv2.INTER_LINEAR)
+        x = (rgb.astype(np.float32) - MEAN) / STD
+        pad = np.zeros((INPUT_SIZE, INPUT_SIZE, 3), np.float32)
+        pad[:nh, :nw] = x
+        return pad.transpose(2, 0, 1)[None], s
+
+    def embed(self, gray: np.ndarray):
+        """영상 특징 계산 (무거운 부분, 같은 장이면 한 번만 하면 됨)."""
+        x, s = self.preprocess(gray)
+        return self.enc.run(None, {"image": x})[0], s, gray.shape
+
+    def segment_embedded(self, embedding, scale, shape, box):
+        """미리 계산한 특징으로 박스 하나를 분할 (가벼운 부분)."""
+        x, y, w, h = [float(v) for v in box]
+        if w < 1 or h < 1:
+            raise AiSegError("박스 너비와 높이는 1픽셀 이상이어야 합니다.")
+        coords = np.array([[[x * scale, y * scale], [(x + w) * scale, (y + h) * scale]]], np.float32)
+        masks, iou, _ = self.dec.run(None, {
+            "image_embeddings": embedding,
+            "point_coords": coords,
+            "point_labels": np.array([[2, 3]], np.float32),       # 2 = 박스 왼쪽 위, 3 = 오른쪽 아래
+            "mask_input": np.zeros((1, 1, 256, 256), np.float32),
+            "has_mask_input": np.zeros(1, np.float32),
+            "orig_im_size": np.array(shape, np.float32),
+        })
+        return masks[0, 0] > 0, float(iou[0, 0])
+
+    def segment(self, gray: np.ndarray, box):
+        emb, s, shape = self.embed(gray)
+        return self.segment_embedded(emb, s, shape, box)

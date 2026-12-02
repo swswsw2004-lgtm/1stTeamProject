@@ -26,3 +26,6 @@ serviceAccountKey.json
 
 # 맥 시스템 파일
 .DS_Store
+
+# AI 모델 가중치 (용량 큼, 각자 받음 / 받는 주소는 scripts/ai_segment_test.py 맨 위)
+weights/
