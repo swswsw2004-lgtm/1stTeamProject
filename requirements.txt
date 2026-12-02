@@ -7,3 +7,4 @@ streamlit
 firebase-admin
 requests
 pandas
+plotly

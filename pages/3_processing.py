@@ -19,7 +19,9 @@
 - 역할1·2 core.cases / core.images     : 환자 ID로 케이스 찾기, 시리즈 UID로 image_id 찾기
 """
 import cv2
+import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from core.auth import require_login
@@ -32,7 +34,7 @@ from core.fusion import draw_contours, roi_names
 from core.history import (FirestoreHistoryStore, HistoryError, check_can_save_history, list_histories,
                           load_result_image, new_request_id, rerun_history, same_result, save_history)
 from core.images import FirestoreImageStore, list_images
-from core.roi import clamp_roi_size, roi_histogram, roi_stats
+from core.roi import clamp_roi_size, roi_from_box, roi_histogram, roi_stats
 from core.tumor import TumorError, mask_on_slice, overlap, tumor_metrics
 from core.workflow import STATUS_NAMES
 
@@ -125,6 +127,27 @@ def draw_roi(img, roi):
     return rgb
 
 
+
+def roi_figure(img, roi):
+    """마우스로 ROI를 그리는 그림 (plotly). 영상은 PNG로 보내 가볍게, 박스 선택이 되도록 투명한 점을 깐다."""
+    import base64
+    H, W = img.shape
+    ok, buf = cv2.imencode(".png", img)
+    fig = go.Figure(go.Image(source="data:image/png;base64," + base64.b64encode(buf.tobytes()).decode(), hoverinfo="skip"))
+    step = max(H, W) // 64 or 1
+    gy, gx = [a.ravel() for a in np.mgrid[0:H:step, 0:W:step]]
+    fig.add_trace(go.Scatter(x=gx, y=gy, mode="markers", marker={"opacity": 0, "size": 4},
+                             hoverinfo="skip", showlegend=False))
+    if roi is not None:
+        x, y, w, h = roi
+        fig.add_shape(type="rect", x0=x - 0.5, y0=y - 0.5, x1=x + w - 0.5, y1=y + h - 0.5,
+                      line={"color": "red", "width": 2})
+    fig.update_xaxes(visible=False, range=[-0.5, W - 0.5])
+    fig.update_yaxes(visible=False, range=[H - 0.5, -0.5], scaleanchor="x")
+    fig.update_layout(dragmode="select", height=480, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+                      uirevision="roi", newselection={"line": {"color": "yellow"}})
+    return fig
+
 # ---------------------------------------------------------------
 # 1. 영상 고르기 (사이드바)
 # ---------------------------------------------------------------
@@ -187,6 +210,21 @@ if use_roi:
     # 슬라이더를 만들기 전에 값이 영상 밖으로 나가지 않게 너비·높이를 줄여 둔다
     for k, v in (("roi_x", W // 4), ("roi_y", H // 4), ("roi_w", W // 4), ("roi_h", H // 4)):
         st.session_state.setdefault(k, v)
+    if st.toggle("마우스로 ROI 그리기", value=True, key="roi_mouse",
+                 help="영상 위에서 드래그하면 그 사각형이 ROI가 되고, 아래 슬라이더로 픽셀 단위로 다듬을 수 있어요."):
+        current = (st.session_state.roi_x, st.session_state.roi_y, st.session_state.roi_w, st.session_state.roi_h)
+        event = st.plotly_chart(roi_figure(img, current), key="roi_plot", on_select="rerun",
+                                selection_mode=("box",), config={"displaylogo": False, "scrollZoom": False})
+        boxes = event.selection.box if event and event.selection else []
+        if boxes:
+            new_roi = roi_from_box(boxes[-1], (H, W))
+            signature = repr(boxes[-1])
+            # 같은 박스를 매번 다시 적용하면 슬라이더로 다듬은 값이 덮어써지므로, 새로 그린 박스만 반영
+            if new_roi and st.session_state.get("roi_box_applied") != signature:
+                st.session_state["roi_box_applied"] = signature
+                st.session_state.roi_x, st.session_state.roi_y, st.session_state.roi_w, st.session_state.roi_h = new_roi
+                st.rerun()
+        st.caption("빨간 사각형 = 지금 ROI · 영상 위를 드래그해서 새로 그리기 · 슬라이더로 미세 조정")
     st.session_state.roi_x, st.session_state.roi_y, st.session_state.roi_w, st.session_state.roi_h = clamp_roi_size(
         st.session_state.roi_x, st.session_state.roi_y, st.session_state.roi_w, st.session_state.roi_h, (H, W))
     c1, c2, c3, c4 = st.columns(4)
