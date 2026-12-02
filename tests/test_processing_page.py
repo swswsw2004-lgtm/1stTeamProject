@@ -172,3 +172,53 @@ def test_history_button_off_when_completed(ct_folder, fake_db):
     at = open_page(ct_folder)
     assert [b for b in at.button if "처리 이력 저장" in b.label][0].disabled
     assert any("완료된 케이스" in c.value for c in at.caption)
+
+
+# ---------------------------------------------------------------
+# 7. 종양 면적·부피 (특화 기능)
+# ---------------------------------------------------------------
+@pytest.fixture
+def ct_with_tumor(ct_folder):
+    """ct_folder(5장)에 원형 종양 윤곽 RTSTRUCT(RTstruct_CT)를 같은 환자로 추가한다."""
+    import numpy as np
+    from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+    from pydicom.sequence import Sequence
+    from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+
+    ds0 = pydicom.dcmread(next(Path(ct_folder).glob("*.dcm")))
+    sp = [float(v) for v in ds0.PixelSpacing]
+    cx, cy = 64 * sp[1], 64 * sp[0]                       # 영상 가운데(mm)
+    rt = Dataset()
+    rt.PatientID, rt.Modality, rt.SeriesDescription = ds0.PatientID, "RTSTRUCT", "RTstruct_CT"
+    rt.SeriesInstanceUID, rt.StudyInstanceUID = generate_uid(), ds0.StudyInstanceUID
+    rt.SOPClassUID, rt.SOPInstanceUID = "1.2.840.10008.5.1.4.1.1.481.3", generate_uid()
+    roi = Dataset()
+    roi.ROINumber, roi.ROIName = 1, "GTV_Mass"
+    rt.StructureSetROISequence = Sequence([roi])
+    rc = Dataset()
+    rc.ReferencedROINumber = 1
+    t = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    seq = []
+    for k in (1, 2, 3):
+        c = Dataset()
+        c.ContourData = [float(v) for v in np.stack([cx + 10 * np.cos(t), cy + 10 * np.sin(t), np.full(40, k * 3.0)], 1).ravel()]
+        seq.append(c)
+    rc.ContourSequence = Sequence(seq)
+    rt.ROIContourSequence = Sequence([rc])
+    meta = FileMetaDataset()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID = rt.SOPClassUID, rt.SOPInstanceUID
+    FileDataset(None, rt, file_meta=meta, preamble=b"\0" * 128).save_as(Path(ct_folder) / "rt.dcm", enforce_file_format=True)
+    return ct_folder
+
+
+def test_tumor_section_shows_volume(ct_with_tumor):
+    at = open_page(ct_with_tumor)
+    assert not at.exception
+    labels = {m.label: m.value for m in at.metric}
+    assert "종양 부피" in labels and labels["윤곽 있는 슬라이스"] == "3장"
+
+
+def test_tumor_section_without_rtstruct(ct_folder):
+    at = open_page(ct_folder)
+    assert any("RTSTRUCT(종양 윤곽)가 데이터 폴더에 없습니다" in i.value for i in at.info)

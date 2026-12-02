@@ -5,6 +5,7 @@
 
 흐름: 로그인 확인 → 데이터 폴더에서 CT 시리즈 고르기 → 슬라이스·창(window) 고르기
       → 알고리즘·파라미터 고르기 (Otsu는 ROI도) → 원본/결과 나란히 보기
+      → 정답(RTSTRUCT) 종양 면적·부피 — AI 분할 결과를 평가하는 기준
       → 케이스를 골라 처리 이력 저장 → 이력 목록 · 저장된 설정으로 다시 실행(재현 확인)
 
 사용하는 모듈
@@ -13,6 +14,7 @@
 - 역할3 core.cache                    : CT 볼륨 공유 캐시 load_volume_cached (뷰어와 같이 씀, 최대 2개)
 - 역할3 core.processing               : window_to_uint8, run_algorithm, ALGORITHMS(파라미터 범위)
 - 역할3 core.roi                      : ROI 통계(평균·표준편차·분산·면적 mm²)와 히스토그램
+- 역할3 core.tumor                    : 종양 마스크·면적·부피, PET 평균 (AI 결과 평가 기준)
 - 역할3 core.history                  : 처리 이력 저장(권한·중복 확인)·조회·재현
 - 역할1·2 core.cases / core.images     : 환자 ID로 케이스 찾기, 시리즈 UID로 image_id 찾기
 """
@@ -21,15 +23,17 @@ import pandas as pd
 import streamlit as st
 
 from core.auth import require_login
-from core.cache import load_volume_cached
+from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.cases import FirestoreCaseStore, list_cases
 from core.firebase import get_db
+from core.fusion import draw_contours, roi_names
 from core.history import (FirestoreHistoryStore, HistoryError, check_can_save_history, list_histories,
                           load_result_image, new_request_id, rerun_history, same_result, save_history)
 from core.images import FirestoreImageStore, list_images
 from core.roi import clamp_roi_size, roi_histogram, roi_stats
+from core.tumor import TumorError, mask_on_slice, overlap, tumor_metrics
 from core.workflow import STATUS_NAMES
 
 st.set_page_config(page_title="영상처리", page_icon="🧪", layout="wide")
@@ -68,6 +72,23 @@ def scan_ct_series(root):
         for s in find_series(root)
         if s.modality == "CT"
     ]
+
+
+@st.cache_data(show_spinner=False)
+def scan_tumor_series(root, patient_id):
+    """같은 환자의 PET·RTSTRUCT 시리즈 목록 (정답 종양 면적·부피 계산용)."""
+    return [
+        {"modality": s.modality, "description": s.description, "series_uid": s.series_uid,
+         "files": tuple(str(f) for f in s.files)}
+        for s in find_series(root)
+        if s.patient_id == patient_id and s.modality in ("PT", "RTSTRUCT")
+    ]
+
+
+@st.cache_data(show_spinner="종양 면적·부피를 계산하는 중입니다 (슬라이스 전체를 훑어요)...")
+def compute_tumor(rt_file, roi_name, ct_files, pet_files, _rt, _ct, _pt):
+    """같은 RTSTRUCT·윤곽·CT·PET 조합이면 다시 계산하지 않는다 (밑줄 인자는 캐시 키에서 제외)."""
+    return tumor_metrics(_rt, roi_name, _ct, pt=_pt)
 
 
 
@@ -263,9 +284,66 @@ if roi is not None:
         roi_record["hu_std"] = round(hu_stats["std"], 2)
 
 # ---------------------------------------------------------------
-# 7. 처리 이력 저장 · 조회 (core/history.py)
+# 7. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
 # ---------------------------------------------------------------
-st.subheader("7. 처리 이력")
+st.subheader("7. 정답 종양 면적·부피 (RTSTRUCT 기준)")
+st.caption("데이터에 들어 있는 정답 종양 윤곽(RTSTRUCT)으로 면적과 부피를 계산합니다. "
+           "이 값은 AI 분할 결과가 얼마나 맞았는지 비교하는 기준이며, AI 결과가 아닙니다. "
+           "교육용 계산값이며 진단에 쓰지 않습니다.")
+others = scan_tumor_series(root, patient)
+rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
+pt_list = [d for d in others if d["modality"] == "PT"]
+if not rt_list:
+    st.info("이 환자의 RTSTRUCT(종양 윤곽)가 데이터 폴더에 없습니다.")
+else:
+    # 재현 실험과 같은 RTstruct_CT를 기본으로 (MRI 기준 T1·T2FS 윤곽은 CT와 좌표계가 달라 맞지 않음)
+    default_rt = next((i for i, d in enumerate(rt_list) if d["description"] == "RTstruct_CT"), 0)
+    t1, t2, t3 = st.columns([2, 1, 1])
+    rt_doc = t1.selectbox("종양 윤곽 (RTSTRUCT)", rt_list, index=default_rt,
+                          format_func=lambda d: d["description"] or d["series_uid"][-8:])
+    rtstruct = load_rtstruct_cached(rt_doc["files"][0])
+    names = roi_names(rtstruct)
+    roi_name = t2.selectbox("윤곽 이름", names, index=names.index("GTV_Mass") if "GTV_Mass" in names else 0)
+    use_pet = t3.checkbox("PET 평균도 계산", value=bool(pt_list), disabled=not pt_list,
+                          help="종양 안쪽 PET 값 평균 (CT 격자로 맞춘 PET, 단위는 PET Units 태그)")
+    pet = load_volume_cached(pt_list[0]["files"]) if (use_pet and pt_list) else None
+    try:
+        tm = compute_tumor(rt_doc["files"][0], roi_name, series["files"], pt_list[0]["files"] if pet else None,
+                           rtstruct, ct, pet)
+        here = mask_on_slice(rtstruct, roi_name, ct, idx)
+    except TumorError as e:
+        st.warning(str(e))
+    else:
+        k = st.columns(4)
+        k[0].metric("종양 부피", f"{tm['volume_ml']:.1f} mL")
+        k[1].metric("윤곽 있는 슬라이스", f"{tm['num_slices']}장", f"간격 {tm['slice_spacing_mm']:.2f} mm", delta_color="off")
+        k[2].metric("가장 큰 단면", f"{tm['max_area_mm2']:.0f} mm²", f"슬라이스 {tm['max_index'] + 1}", delta_color="off")
+        if tm["mean_value"] is not None:
+            k[3].metric("종양 안 PET 평균", f"{tm['mean_value']:.0f}", tm["value_unit"] or "", delta_color="off")
+
+        here_mm2 = here.sum() * ct.pixel_spacing[0] * ct.pixel_spacing[1]
+        a, b = st.columns(2)
+        with a:
+            polys = [c for c in cv2.findContours(here.astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0]]
+            st.image(draw_contours(img, [p.reshape(-1, 2) for p in polys]),
+                     caption=f"슬라이스 {idx + 1} · 초록 = RTSTRUCT 종양 윤곽 · 이 장 면적 {here_mm2:.0f} mm²",
+                     width="stretch")
+        with b:
+            st.caption("슬라이스별 종양 단면적 (mm²)")
+            st.line_chart(pd.DataFrame({"단면적(mm²)": [s["area_mm2"] for s in tm["per_slice"]]},
+                                       index=pd.Index([s["index"] + 1 for s in tm["per_slice"]], name="슬라이스")))
+            if here.any() and name == "otsu":
+                o = overlap(result > 0, here)
+                st.caption("지금 Otsu 결과와 RTSTRUCT 정답 비교 (이 슬라이스)")
+                st.dataframe(pd.DataFrame([{"Dice": o["dice"], "민감도": o["sensitivity"], "정밀도": o["precision"]}]),
+                             hide_index=True)
+            elif not here.any():
+                st.caption(f"이 슬라이스에는 종양 윤곽이 없습니다. 슬라이스 {tm['max_index'] + 1}에서 단면이 가장 큽니다.")
+
+# ---------------------------------------------------------------
+# 8. 처리 이력 저장 · 조회 (core/history.py)
+# ---------------------------------------------------------------
+st.subheader("8. 처리 이력")
 features_rec = {**features, **({"area_mm2": round(area_mm2, 1)} if area_mm2 is not None else {})}
 if roi_record:
     features_rec.update({"roi_hu_mean": roi_record["hu_mean"], "roi_hu_std": roi_record["hu_std"],
