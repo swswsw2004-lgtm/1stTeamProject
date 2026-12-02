@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from core.processing import ProcessingError
-from core.roi import clamp_roi_size, crop, roi_histogram, roi_stats
+from core.roi import clamp_roi_size, crop, roi_from_box, roi_histogram, roi_stats
 
 
 def hu_image():
@@ -112,3 +112,24 @@ def test_clamp_roi_size_keeps_inside():
     assert clamp_roi_size(336, 281, 233, 128, (512, 512)) == (336, 281, 176, 128)
     assert clamp_roi_size(0, 0, 0, 0, (512, 512)) == (0, 0, 1, 1)
     assert clamp_roi_size(600, 600, 10, 10, (512, 512)) == (511, 511, 1, 1)
+
+
+# ---------- 마우스로 그린 박스 → ROI ----------
+@pytest.mark.parametrize("box, expected", [
+    ({"x": [10.2, 50.7], "y": [20, 60]}, (10, 20, 41, 40)),       # 반올림
+    ({"x": [50, 10], "y": [60, 20]}, (10, 20, 40, 40)),           # 오른쪽 아래에서 왼쪽 위로 드래그
+    ({"x": [-30, 20], "y": [90, 200]}, (0, 90, 20, 10)),          # 영상 밖은 잘라 냄 (100×100)
+])
+def test_박스를_ROI로(box, expected):
+    assert roi_from_box(box, (100, 100)) == expected
+
+
+@pytest.mark.parametrize("box", [
+    {"x": [10, 10.3], "y": [10, 50]},     # 너비 0
+    {"x": [150, 200], "y": [10, 50]},     # 완전히 영상 밖
+    {"x": [10], "y": [10, 20]},           # 좌표 부족
+    {"y": [10, 20]},                      # x 없음
+    None,
+])
+def test_잘못된_박스는_None(box):
+    assert roi_from_box(box, (100, 100)) is None

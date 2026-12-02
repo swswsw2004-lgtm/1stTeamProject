@@ -88,3 +88,24 @@ def clamp_roi_size(x, y, w, h, shape):
     w = min(max(int(w), 1), W - x)
     h = min(max(int(h), 1), H - y)
     return x, y, w, h
+
+
+def roi_from_box(box, shape):
+    """화면에서 마우스로 그린 사각형(plotly 박스 선택)을 ROI (x, y, 너비, 높이)로 바꾼다.
+
+    box: {"x": [x0, x1], "y": [y0, y1]} 픽셀 좌표 (어느 쪽에서 드래그해도 됨)
+    영상 밖으로 나간 부분은 잘라 내고, 너비나 높이가 1픽셀도 안 되면 None.
+    """
+    try:
+        xs = sorted(float(v) for v in box["x"][:2])
+        ys = sorted(float(v) for v in box["y"][:2])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if len(xs) < 2 or len(ys) < 2:
+        return None
+    H, W = shape
+    x0, y0 = max(int(round(xs[0])), 0), max(int(round(ys[0])), 0)
+    x1, y1 = min(int(round(xs[1])), W), min(int(round(ys[1])), H)
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        return None
+    return x0, y0, x1 - x0, y1 - y0
