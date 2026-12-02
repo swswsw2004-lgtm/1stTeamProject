@@ -222,3 +222,21 @@ def test_tumor_section_shows_volume(ct_with_tumor):
 def test_tumor_section_without_rtstruct(ct_folder):
     at = open_page(ct_folder)
     assert any("RTSTRUCT(종양 윤곽)가 데이터 폴더에 없습니다" in i.value for i in at.info)
+
+
+# ---------------------------------------------------------------
+# 7. AI 종양 분할 — 모델 파일이 없을 때 안내 (CI에는 모델 파일이 없음)
+# ---------------------------------------------------------------
+def test_ai_section_without_model(ct_with_tumor, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)                      # weights/ 폴더가 없는 곳에서 실행
+    at = open_page(ct_with_tumor)
+    at.toggle(key="ai_on").set_value(True).run()
+    assert not at.exception
+    assert [r.options for r in at.radio if r.label == "AI 입력 영상"]
+    assert any("AI 모델 파일이 없습니다" in i.value for i in at.info)
+
+
+def test_ai_section_off_by_default(ct_folder):
+    at = open_page(ct_folder)
+    assert at.toggle(key="ai_on").value is False
+    assert not [r for r in at.radio if r.label == "AI 입력 영상"]
