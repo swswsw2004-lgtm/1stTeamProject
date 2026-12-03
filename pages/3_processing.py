@@ -27,15 +27,17 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core.auth import require_login
-from core.ai_seg import INPUT_MODES, MODEL_NAME, AiSegError, SamOnnx, make_input, pet_to_uint8
+from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, MODEL_VERSION, AiSegError, SamOnnx, ai_features, make_input,
+                         pet_to_uint8)
 from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.cases import FirestoreCaseStore, list_cases
 from core.firebase import get_db
 from core.fusion import FusionError, draw_contours, pet_on_ct_slice, roi_names
-from core.history import (FirestoreHistoryStore, HistoryError, check_can_save_history, list_histories,
-                          load_result_image, new_request_id, rerun_history, same_result, save_history)
+from core.history import (AI_ALGORITHM, FirestoreHistoryStore, HistoryError, check_can_save_history, is_ai,
+                          list_histories, load_result_image, new_request_id, rerun_history, same_ai_result,
+                          same_result, save_history)
 from core.images import FirestoreImageStore, list_images
 from core.roi import clamp_roi_size, roi_from_box, roi_histogram, roi_stats
 from core.tumor import TumorError, mask_on_slice, overlap, tumor_metrics
@@ -345,6 +347,39 @@ st.caption(f"모델: {MODEL_NAME} — 박스 안의 대상을 분할하는 사�
 others = scan_tumor_series(root, patient)
 pt_list = [d for d in others if d["modality"] == "PT"]
 rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
+ref_rt_doc = next((d for d in rt_list if d["description"] == "RTstruct_CT"), rt_list[0] if rt_list else None)
+
+
+def truth_on(index):
+    """평가 기준: 재현 실험과 같은 RTstruct_CT의 GTV_Mass (없으면 None)."""
+    if ref_rt_doc is None:
+        return None
+    try:
+        ref_rt = load_rtstruct_cached(ref_rt_doc["files"][0])
+        if "GTV_Mass" in roi_names(ref_rt):
+            return mask_on_slice(ref_rt, "GTV_Mass", ct, index)
+    except TumorError:
+        return None
+    return None
+
+
+def run_ai(index, mode, box, lv, wd):
+    """index번째 장을 창(lv, wd)으로 바꾸고 입력(mode)·박스로 AI 분할. (AI 입력 영상, 마스크, 점수)
+    7번 화면과 9번 재현 확인이 같은 함수를 쓴다."""
+    ct8 = window_to_uint8(ct.volume[index], level=lv, width=wd)
+    pet8 = None
+    if mode != "CT":
+        pet_vol = load_volume_cached(pt_list[0]["files"])
+        pet_raw, _ = pet_on_ct_slice(ct, pet_vol, index)
+        pet8 = pet_to_uint8(pet_raw, ct.volume[index] > -300)
+    ai_in = make_input(mode, ct8, pet8)
+    emb, scale, shape = ai_embedding(series["series_uid"], index, mode, int(lv), int(wd), ai_in)
+    mask, score = get_sam().segment_embedded(emb, scale, shape, box)
+    return ai_in, mask, score
+
+
+px_mm2 = ct.pixel_spacing[0] * ct.pixel_spacing[1]
+ai_record = None   # 9번에서 처리 이력으로 저장할 AI 결과 (켜져 있고 성공했을 때만)
 ai_on = st.toggle("AI 분할 켜기", value=False, key="ai_on",
                   help="켜면 지금 슬라이스와 ROI 박스로 AI가 종양 마스크를 추론합니다. 슬라이스를 바꾸면 처음 한 번 약 1초 걸려요.")
 if ai_on:
@@ -355,29 +390,12 @@ if ai_on:
         mode = st.radio("AI 입력 영상", modes, horizontal=True, key="ai_mode",
                         help="CT+PET: 컬러 3채널에 [CT, PET, CT]. 이 종양은 CT에서 근육과 밝기가 같아 PET을 같이 줄 때 잘 잡힙니다.")
         try:
-            sam = get_sam()
-            pet8 = None
-            if mode != "CT":
-                pet_vol = load_volume_cached(pt_list[0]["files"])
-                pet_raw, _ = pet_on_ct_slice(ct, pet_vol, idx)
-                pet8 = pet_to_uint8(pet_raw, hu > -300)
-            ai_input = make_input(mode, img, pet8)
-            emb, scale, shape = ai_embedding(series["series_uid"], idx, mode, int(level), int(width), ai_input)
-            ai_mask, ai_score = sam.segment_embedded(emb, scale, shape, roi)
+            ai_input, ai_mask, ai_score = run_ai(idx, mode, roi, level, width)
         except (AiSegError, FusionError) as e:
             st.info(str(e))
         else:
-            px_mm2 = ct.pixel_spacing[0] * ct.pixel_spacing[1]
-            # 평가 기준: 재현 실험과 같은 RTstruct_CT의 GTV_Mass (없으면 평가 생략)
-            truth = None
-            ref = next((d for d in rt_list if d["description"] == "RTstruct_CT"), rt_list[0] if rt_list else None)
-            if ref is not None:
-                try:
-                    ref_rt = load_rtstruct_cached(ref["files"][0])
-                    if "GTV_Mass" in roi_names(ref_rt):
-                        truth = mask_on_slice(ref_rt, "GTV_Mass", ct, idx)
-                except TumorError:
-                    truth = None
+            truth = truth_on(idx)
+            feats = ai_features(ai_mask, ai_score, px_mm2, roi, truth)
             a1, a2 = st.columns(2)
             with a1:
                 shown = cv2.cvtColor(ai_input, cv2.COLOR_GRAY2RGB) if ai_input.ndim == 2 else ai_input.copy()
@@ -393,24 +411,26 @@ if ai_on:
                          width="stretch")
             with a2:
                 m1, m2 = st.columns(2)
-                m1.metric("AI 종양 면적", f"{ai_mask.sum() * px_mm2:.0f} mm²", f"{int(ai_mask.sum())} px", delta_color="off")
+                m1.metric("AI 종양 면적", f"{feats['ai_area_mm2']:.0f} mm²", f"{feats['ai_px']} px", delta_color="off")
                 m2.metric("모델 점수", f"{ai_score:.3f}", help="모델이 스스로 매긴 예상 정확도(IoU). 높다고 정답과 맞는 건 아님")
-                if truth is not None and truth.any():
-                    box_mask = np.zeros_like(truth)
-                    box_mask[y:y + h, x:x + w] = True
-                    rows = [{"방법": f"AI ({mode})", **overlap(ai_mask, truth)},
-                            {"방법": "기준값: 박스 전체", **overlap(box_mask, truth)}]
+                if "dice" in feats:
+                    rows = [{"방법": f"AI ({mode})", "dice": feats["dice"], "sensitivity": feats["sensitivity"],
+                             "precision": feats["precision"]},
+                            {"방법": "기준값: 박스 전체", "dice": feats["box_dice"]}]
                     df = pd.DataFrame(rows).rename(columns={"dice": "Dice", "sensitivity": "민감도", "precision": "정밀도"})
-                    st.caption(f"정답({ref['description']} GTV_Mass, 이 장 {truth.sum() * px_mm2:.0f} mm²)과 비교")
+                    st.caption(f"정답({ref_rt_doc['description']} GTV_Mass, 이 장 {feats['truth_area_mm2']:.0f} mm²)과 비교")
                     st.dataframe(df, hide_index=True)
-                    gain = rows[0]["dice"] - rows[1]["dice"]
-                    if gain < 0.05:
+                    gain = feats["dice_gain"]
+                    if feats["verdict"] == "안된 사례":
                         st.warning(f"AI Dice가 박스를 통째로 칠한 것과 비슷합니다(차이 {gain:+.3f}). "
                                    "종양 경계를 못 잡았을 가능성이 높아요. 입력을 CT+PET으로 바꾸거나 박스를 다시 그려 보세요.")
                     else:
                         st.success(f"AI가 박스를 통째로 칠한 것보다 Dice {gain:+.3f} 더 잘 맞췄습니다.")
                 else:
                     st.caption("이 장에는 정답 윤곽이 없어 정확도는 계산하지 않습니다.")
+                st.caption(f"판정: **{feats['verdict']}** · 아래 9번에서 '저장할 결과'를 AI로 고르면 처리 이력에 남습니다.")
+            ai_record = {"params": {"model": MODEL_NAME, "input": mode, "prompt": "box", "source": MODEL_SOURCE},
+                         "features": feats, "image": cv2.cvtColor(shown, cv2.COLOR_RGB2BGR)}  # PNG 저장은 BGR 순서
 
 # ---------------------------------------------------------------
 # 8. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
@@ -476,8 +496,23 @@ if roi_record:
                          "roi_area_mm2": round(roi_record["area_mm2"], 1)})
 window_rec = {"level": int(level), "width": int(width)}
 
+# 무엇을 저장할지: 영상처리 알고리즘 결과(4번) 또는 AI 분할 결과(7번)
+target = "algo"
+if ai_record is not None:
+    target = st.radio("저장할 결과", ["algo", "ai"], horizontal=True, key="hist_target",
+                      format_func=lambda t: {"algo": f"영상처리 결과 ({ALGORITHMS[name]['label']})",
+                                             "ai": f"AI 분할 결과 ({ai_record['params']['input']} · "
+                                                   f"{ai_record['features']['verdict']})"}[t])
+if target == "ai":
+    save_alg, save_params, save_feats = AI_ALGORITHM, ai_record["params"], ai_record["features"]
+    save_img, save_roi_applied = ai_record["image"], True
+else:
+    save_alg, save_params, save_feats = name, params, features_rec
+    save_img, save_roi_applied = result, otsu_roi is not None
+
 # 같은 결과(설정이 같으면)는 같은 요청 ID → 연속 클릭해도 한 번만 저장
-setting_key = repr((series["series_uid"], idx, name, sorted(params.items()), window_rec, roi, otsu_roi is not None))
+setting_key = repr((series["series_uid"], idx, save_alg, sorted(save_params.items()), window_rec, roi,
+                    save_roi_applied))
 if st.session_state.get("hist_setting") != setting_key:
     st.session_state["hist_setting"] = setting_key
     st.session_state["hist_request_id"] = new_request_id()
@@ -505,9 +540,9 @@ can_save, reason = check_can_save_history(case, user)
 if st.button("💾 처리 이력 저장", disabled=not can_save, type="primary"):
     ok, msg, hid = save_history(
         FirestoreHistoryStore(db), STORAGE, user, case,
-        image_id=image["id"] if image else None, slice_index=idx, algorithm=name, params=params,
-        window=window_rec, roi=roi, features=features_rec, result_image=result,
-        history_id=request_id, roi_applied=otsu_roi is not None,
+        image_id=image["id"] if image else None, slice_index=idx, algorithm=save_alg, params=save_params,
+        window=window_rec, roi=roi, features=save_feats, result_image=save_img,
+        history_id=request_id, roi_applied=save_roi_applied,
     )
     (st.success if ok else st.warning)(msg)
 if not can_save:
@@ -515,9 +550,10 @@ if not can_save:
 
 with st.expander("저장될 값 미리보기"):
     st.json({"history_id": request_id, "case_id": case["case_id"], "image_id": image["id"] if image else None,
-             "slice_index": idx, "algorithm": name, "algorithm_version": ALGO_VERSION, "params": params,
+             "slice_index": idx, "algorithm": save_alg,
+             "algorithm_version": MODEL_VERSION if save_alg == AI_ALGORITHM else ALGO_VERSION, "params": save_params,
              "window": window_rec, "roi": dict(zip(("x", "y", "w", "h"), roi)) if roi else None,
-             "roi_applied": otsu_roi is not None, "features": features_rec})
+             "roi_applied": save_roi_applied, "features": save_feats})
 
 histories = list_histories(FirestoreHistoryStore(db), case["case_id"])
 st.caption(f"{case['case_id']}의 처리 이력 {len(histories)}건 (최근 순)")
@@ -525,7 +561,10 @@ if histories:
     st.dataframe(pd.DataFrame([{
         "시각": h.get("executed_at", "")[:16], "알고리즘": h.get("algorithm"), "버전": h.get("algorithm_version"),
         "슬라이스": None if h.get("slice_index") is None else h["slice_index"] + 1,
-        "파라미터": str(h.get("params") or {}), "ROI": str(h.get("roi") or "-"), "이력 ID": h["id"],
+        "파라미터": (f"{h['params'].get('input')} 입력" if is_ai(h) else str(h.get("params") or {})),
+        "결과": (f"{(h.get('features') or {}).get('verdict', '-')} · Dice {(h.get('features') or {}).get('dice', '-')}"
+                 if is_ai(h) else "-"),
+        "ROI": str(h.get("roi") or "-"), "이력 ID": h["id"],
     } for h in histories]), hide_index=True)
 
     pick = st.selectbox("다시 실행해 볼 이력", histories, format_func=lambda h: f"{h['executed_at'][:16]} · {h['algorithm']} · {h['id']}")
@@ -534,16 +573,55 @@ if histories:
         if pick.get("slice_index") is None or not same_series:
             st.warning("지금 열린 CT 시리즈와 다른 영상의 이력입니다. 같은 시리즈를 열고 다시 시도해 주세요.")
         else:
-            try:
-                again, _ = rerun_history(pick, ct.volume[pick["slice_index"]])
-                saved = load_result_image(STORAGE, pick["result_path"])
-            except HistoryError as e:
-                st.warning(str(e))
-            else:
-                if same_result(again, saved):
-                    st.success("저장된 결과와 픽셀 하나까지 같습니다. (재현 성공)")
+            if is_ai(pick):   # AI: 저장된 장·창·입력·박스로 다시 추론해서 픽셀 수와 Dice 비교
+                r_, w_ = pick.get("roi") or {}, pick.get("window") or {"level": 40, "width": 400}
+                box = tuple(r_[k] for k in ("x", "y", "w", "h"))
+                try:
+                    _, m_, sc_ = run_ai(pick["slice_index"], pick["params"]["input"], box, w_["level"], w_["width"])
+                except (AiSegError, FusionError, KeyError) as e:
+                    st.warning(f"AI를 다시 실행할 수 없습니다: {e}")
                 else:
-                    st.error("저장된 결과와 다릅니다. 알고리즘 버전이나 원본 영상이 바뀌었는지 확인해 주세요.")
-                a, b = st.columns(2)
-                a.image(saved, caption="저장된 결과", clamp=True, width="stretch")
-                b.image(again, caption="다시 실행한 결과", clamp=True, width="stretch")
+                    again_f = ai_features(m_, sc_, px_mm2, box, truth_on(pick["slice_index"]))
+                    saved_f = pick.get("features") or {}
+                    if same_ai_result(saved_f, again_f):
+                        st.success(f"저장된 AI 결과와 같습니다: {again_f['ai_px']} px, Dice {again_f.get('dice', '-')} (재현 성공)")
+                    else:
+                        st.error(f"저장 {saved_f.get('ai_px')} px / Dice {saved_f.get('dice')} → 다시 실행 "
+                                 f"{again_f['ai_px']} px / Dice {again_f.get('dice')}. 모델 파일이나 입력이 바뀌었는지 확인해 주세요.")
+            else:
+                try:
+                    again, _ = rerun_history(pick, ct.volume[pick["slice_index"]])
+                    saved = load_result_image(STORAGE, pick["result_path"])
+                except HistoryError as e:
+                    st.warning(str(e))
+                else:
+                    if same_result(again, saved):
+                        st.success("저장된 결과와 픽셀 하나까지 같습니다. (재현 성공)")
+                    else:
+                        st.error("저장된 결과와 다릅니다. 알고리즘 버전이나 원본 영상이 바뀌었는지 확인해 주세요.")
+                    a, b = st.columns(2)
+                    a.image(saved, caption="저장된 결과", clamp=True, width="stretch")
+                    b.image(again, caption="다시 실행한 결과", clamp=True, width="stretch")
+
+# --- 보고서용: 저장한 AI 결과를 잘된 사례 / 안된 사례로 나눠 모아 보기
+ai_hist = [h for h in histories if is_ai(h)]
+with st.expander(f"🤖 AI 사례 모아 보기 (보고서용) · {len(ai_hist)}건", expanded=False):
+    if not ai_hist:
+        st.caption("7번에서 AI를 켜고, 9번 '저장할 결과'를 AI로 골라 저장하면 여기에 모입니다.")
+    for label in ("잘된 사례", "안된 사례", "정답 없음"):
+        group = [h for h in ai_hist if (h.get("features") or {}).get("verdict") == label]
+        if not group:
+            continue
+        st.markdown(f"**{label}** ({len(group)}건)")
+        cols = st.columns(3)
+        for i, h in enumerate(group):
+            f = h.get("features") or {}
+            try:
+                pic = load_result_image(STORAGE, h["result_path"])
+            except HistoryError:
+                pic = None
+            with cols[i % 3]:
+                if pic is not None:
+                    st.image(pic[..., ::-1] if pic.ndim == 3 else pic, width="stretch")
+                st.caption(f"IM {h['slice_index'] + 1} · 입력 {h['params'].get('input')} · Dice {f.get('dice', '-')}"
+                           f" (박스 전체 {f.get('box_dice', '-')}) · {h['id']}")
