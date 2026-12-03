@@ -348,3 +348,11 @@ def test_report_draft_on_page_includes_ai(store, fake_image):
     draft = [t for t in at.text_area if t.label == "리포트 작성"][0].value
     assert "[AI 분할 결과]" in draft
     assert "Dice 0.823" in draft
+
+
+def test_list_ai_histories_query(monkeypatch):
+    store = review_store.FirestoreReviewStore(None)
+    calls = []
+    monkeypatch.setattr(store, "_where", lambda *args: calls.append(args) or [])
+    assert store.list_ai_histories() == []
+    assert calls == [("processing_history", "algorithm", "ai_seg")]
