@@ -19,6 +19,8 @@
 
 | 화면 | 등록 담당자 | 검토 담당자 | 관리자 | 화면 안의 잠금 |
 |---|:-:|:-:|:-:|---|
+| 워크리스트 (`pages/7_worklist.py`) | ❌ | ✅ (내게 배정된 케이스) | ✅ (전체) | `require_role("reviewer", "admin")` |
+| 판독 뷰어 (`pages/6_reading.py`) | ❌ | ✅ | ✅ | `require_role("reviewer", "admin")`. 판독문 쓰기·판독 완료는 아래 메모·상태 규칙 그대로 |
 | 케이스 (`pages/1_cases.py`) | ✅ | ✅ | ✅ | 로그인 확인. 등록 폼은 등록 담당자·관리자에게만 보임 |
 | 뷰어 · PET/CT 융합 (`pages/2_viewer.py`) | ✅ | ✅ | ✅ | 로그인 확인 |
 | 영상처리 · ROI · **AI 종양 분할** (`pages/3_processing.py`) | ❌ | ✅ | ✅ | `require_role("reviewer", "admin")` |
@@ -26,6 +28,7 @@
 | 진행 현황 (`pages/5_dashboard.py`) | ❌ | ❌ | ✅ | 역할 확인 후 `st.stop()` |
 
 로그인하지 않으면 모든 화면이 "로그인이 필요합니다"에서 멈춘다.
+로그인 후 첫 화면(홈)은 역할에 맞는 화면만 큰 아이콘으로 보여 주고, 다른 화면 위쪽에는 '홈으로' 줄이 고정된다 (`app.py`).
 
 ## 2. 기능별 권한
 
