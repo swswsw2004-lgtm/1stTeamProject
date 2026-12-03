@@ -110,7 +110,37 @@ sudo systemctl restart pacs        # 재시작해야 새 코드가 실행됨
 ```
 - 최종 제출 전에는 `git switch main && git pull` 후 재시작해서 **제출 커밋과 서버 코드를 일치**시킨다.
 
-## 3. 테스트 결과 (11/27~28)
+### 2-4. 다른 컴퓨터에서 등록한 케이스 복구 (12/2)
+Firestore에는 영상 정보(`file_path`, `series_uid`)만 있고 원본 파일은 등록한 컴퓨터에만 있어서,
+로컬에서 등록한 케이스를 배포 사이트에서 열면 "원본 폴더를 찾을 수 없습니다"가 뜬다.
+`scripts/restore_storage.py`(역할3)로 서버의 `data/sts`에서 같은 시리즈를 찾아 저장 폴더에 채운다.
+
+```bash
+cd ~/1stTeamProject && source .venv/bin/activate
+python scripts/restore_storage.py CASE-001          # 미리 보기 (복사 안 함)
+python scripts/restore_storage.py CASE-001 --apply  # 실제 복사
+```
+- Firestore는 읽기만 하므로 잘못 실행해도 기록은 바뀌지 않는다.
+- 결과 읽기: `[복사 예정]`/`[복사함]` 정상 · `[이미 있음]` 할 일 없음 · `[못 찾음]` 배포 사이트에서 다시 등록
+- 맨 위의 `missing ScriptRunContext` 경고는 웹 화면 밖에서 실행해서 나는 것이라 무시한다.
+- 팀 규칙: 시연용 케이스·영상은 **배포 사이트에서 등록**한다. (파일이 서버에 바로 저장됨)
+
+### 2-5. AI 모델 파일 올리기 (12/2)
+AI 종양 분할(MobileSAM, `core/ai_seg.py`)은 서버에서 PyTorch 없이 `onnxruntime`만 쓴다.
+모델 파일 2개는 용량 때문에 Git에 올리지 않고(`.gitignore`의 `weights/`), 역할3이 맥에서 만든 파일을 받아 서버에 직접 올린다.
+
+```bash
+# (서버) 폴더 만들기
+mkdir -p ~/1stTeamProject/weights
+# (내 컴퓨터, 받은 파일이 있는 폴더에서)  ※ scp는 대문자 -P
+scp -i ~/.ssh/swteamproject.pem -P 11183 mobile_sam_encoder.onnx mobile_sam_decoder.onnx ubuntu@s.jedutools.io:~/1stTeamProject/weights/
+# (서버) 재시작
+sudo systemctl restart pacs
+```
+- 파일 이름이 바뀌면(예: `(1)`이 붙음) 앱이 못 찾는다 → 원래 이름으로 바꿔서 올린다.
+- 파일이 없으면 앱은 멈추지 않고 영상처리 7번에 "AI 모델 파일이 없습니다"를 보여 준다.
+
+## 3. 테스트 결과 (11/27~12/2)
 
 | 확인 | 결과 |
 |---|---|
@@ -122,6 +152,9 @@ sudo systemctl restart pacs        # 재시작해야 새 코드가 실행됨
 | DICOM 3명분 업로드 (11/28) | ✅ 436MB, 남은 디스크 2.9GB |
 | 상시 실행 — SSH 종료 후에도 외부 접속 (11/28) | ✅ `active (running)`, 메모리 약 70MB |
 | 재배포 — PR #21(뷰어·융합) 반영 (11/28) | ✅ 서버 pytest 315 passed |
+| 재배포 — 공용 CT 캐시, 마우스 ROI, AI 분할(PR #29~#36) 반영 (12/2) | ✅ |
+| AI 분할(MobileSAM ONNX, 입력 CT+PET) 서버 실행 (12/2) | ✅ 앱 메모리 1.2G(peak 1.2G), 남은 메모리(available) 640Mi, 스왑 44Mi |
+| CASE-001 복구 스크립트 (12/2) | ✅ CT·PT·RTSTRUCT 2개 모두 `[이미 있음]`, 뷰어에서 정상 열림 |
 
 ## 4. 막힌 점과 해결
 
@@ -129,11 +162,15 @@ sudo systemctl restart pacs        # 재시작해야 새 코드가 실행됨
 |---|---|---|
 | Streamlit 기본 포트(8501)로는 외부 접속 불가 | JCloud는 7777·80·443·3000·8080만 외부에 연결 | `--server.port 8080` 사용 |
 | SSH 22번 포트가 아님 | JCloud는 내부 7777 → 외부 11183으로 SSH 연결 | `ssh -p 11183` |
-| RAM 2GiB로 CT 로딩 시 부족 우려 | micro 사양 | 스왑 2GiB 추가, 영상처리 화면은 CT 캐시 최대 2개(`max_entries=2`) |
+| RAM 2GiB로 CT 로딩 시 부족 우려 | micro 사양 | 스왑 2GiB 추가, 앱 전체 공용 영상 캐시 최대 3개(`core/cache.py MAX_VOLUMES`) |
 | 서버 Python이 3.14로 매우 최신 | Ubuntu 26.04 기본 | 사용 패키지 모두 3.14용 버전 제공 확인, 테스트 전체 통과 |
 | 서버에서 데이터 받기 스크립트가 `Killed` | `idc-index`가 전체 영상 목록을 메모리에 올려 RAM 2GiB 초과 | 내 컴퓨터에서 받아 `tar`로 압축 후 `scp`로 업로드 (2-1) |
 | 업로드 후 서버에서 CSV 2개가 `modified`로 표시 | Windows Git이 줄 끝을 CRLF로 바꾼 파일을 그대로 압축해 옮김 | `git checkout -- <파일>`로 되돌림 (안 하면 서버 `git pull`이 막힘) |
 | SSH를 끊으면 앱도 꺼짐 | 터미널에서 직접 실행한 프로그램은 접속 종료 시 함께 종료 | systemd 서비스로 등록 (2-2) |
+| 서버 pytest에서 `test_history_save_once` 실패 (11/28) | 테스트가 실제 `secrets.toml`의 서버 절대 경로 `storage_dir`을 써서 서버 폴더에 결과 PNG를 만듦 | 테스트에서 `at.secrets["storage_dir"]`를 따로 넣도록 수정 (PR #26), 생긴 PNG 삭제 |
+| Windows에서만 처리 이력 테스트 실패 (11/28) | OpenCV `imwrite`/`imread`가 한글이 들어간 경로를 못 읽음 | `cv2.imencode`/`imdecode` + 파일 읽고 쓰기로 변경 (PR #27) |
+| 로컬에서 등록한 케이스가 서버에서 안 열림 | 원본 파일은 등록한 컴퓨터에만 저장됨 (Firestore에는 경로만) | 복구 스크립트 (2-4), 시연용은 배포 사이트에서 등록 |
+| AI 모델을 서버에서 돌릴 수 있을지 | PyTorch는 설치만 수 GB, 서버 디스크 여유 약 2.9GB·RAM 2GiB | ONNX로 바꿔 `onnxruntime`(약 73MB)만 설치, 모델 파일은 직접 업로드 (2-5) |
 
 ## 5. 남은 일
 
@@ -141,5 +178,8 @@ sudo systemctl restart pacs        # 재시작해야 새 코드가 실행됨
 - [x] DICOM 데이터 서버에 올리기 — 11/28
 - [x] 영상 원본 저장 폴더 절대 경로 — 11/28 (`/home/ubuntu/1stTeamProject/data/storage`)
 - [x] 재배포 절차 정리 — 11/28 (2-3)
+- [x] 다른 컴퓨터에서 등록한 케이스 복구 — 12/2 (2-4)
+- [x] AI 모델 서버 배포·메모리 확인 — 12/2 (2-5)
+- [x] 역할별 권한 표·권한 테스트 — 12/2 (`docs/permissions.md`)
 - [ ] 역할별 테스트 계정으로 외부 접속 검증 시나리오 실행·기록
 - [ ] 최종 제출 전: 서버를 `main` 최종 커밋으로 재배포, 커밋 SHA 기록
