@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
+from core.history import AI_ALGORITHM
 from core.workflow import STATUS_NAMES, check_can_edit_memo, is_logged_in
 
 MEMO = "memo"
@@ -118,7 +119,59 @@ def sort_key(value):
     return to_kst(value) or datetime.min.replace(tzinfo=KST)
 
 
+def number(value, digits=0):
+    if isinstance(value, (int, float)):
+        return f"{value:,.{digits}f}"
+    return "-"
+
+
+def slice_text(h):
+    index = h.get("slice_index")
+    return f"슬라이스 {index + 1}" if isinstance(index, int) else "슬라이스 -"
+
+
+def history_line(h):
+    parts = [f"- {time_text(h.get('executed_at'))} {h.get('algorithm', '-')}", slice_text(h)]
+    params = h.get("params") or {}
+    if params:
+        parts.append(", ".join(f"{k} {v}" for k, v in params.items()))
+    features = h.get("features") or {}
+    if "threshold" in features:
+        parts.append(f"임계값 {number(features['threshold'])}")
+    if "area_mm2" in features:
+        parts.append(f"면적 {number(features['area_mm2'])} mm²")
+    roi = h.get("roi") or {}
+    if "hu_mean" in roi:
+        parts.append(f"ROI 평균 {number(roi['hu_mean'], 1)} HU")
+    return " · ".join(parts)
+
+
+def ai_line(h):
+    params = h.get("params") or {}
+    f = h.get("features") or {}
+    parts = [f"- {time_text(h.get('executed_at'))}", slice_text(h), f"입력 {params.get('input', '-')}",
+             f"AI 면적 {number(f.get('ai_area_mm2'))} mm²"]
+    if "dice" in f:
+        parts.append(f"Dice {number(f['dice'], 3)} (박스 전체 {number(f.get('box_dice'), 3)})")
+    parts.append(f.get("verdict", "-"))
+    return " · ".join(parts)
+
+
+def ai_models(ai_histories):
+    models = []
+    for h in ai_histories:
+        params = h.get("params") or {}
+        text = f"모델: {params.get('model', '-')} ({h.get('algorithm_version', '-')}) · 출처 {params.get('source', '-')}"
+        if text not in models:
+            models.append(text)
+    return models
+
+
 def build_report_draft(case, histories, status_logs):
+    histories = sorted(histories, key=lambda h: sort_key(h.get("executed_at")))
+    ai_histories = [h for h in histories if h.get("algorithm") == AI_ALGORITHM]
+    others = [h for h in histories if h.get("algorithm") != AI_ALGORITHM]
+
     lines = [
         f"케이스: {case['case_id']} (환자 {case.get('patient_id') or '-'})",
         f"검사: {case.get('exam_type') or '-'} / {case.get('exam_date') or '-'}",
@@ -126,14 +179,17 @@ def build_report_draft(case, histories, status_logs):
         "",
         "[처리 이력]",
     ]
-    if not histories:
+    if not others:
         lines.append("- 없음")
-    for h in sorted(histories, key=lambda h: sort_key(h.get("executed_at"))):
-        line = f"- {time_text(h.get('executed_at'))} {h.get('algorithm', '-')} {h.get('params') or {}}"
-        features = h.get("features")
-        if features:
-            line += " / ROI " + ", ".join(f"{k} {v}" for k, v in features.items())
-        lines.append(line)
+    lines += [history_line(h) for h in others]
+
+    lines += ["", "[AI 분할 결과]"]
+    if not ai_histories:
+        lines.append("- 없음")
+    else:
+        lines += ai_models(ai_histories)
+        lines += [ai_line(h) for h in ai_histories]
+        lines.append("(Dice: 정답(RTSTRUCT) 윤곽과 AI 결과가 겹친 정도, 1에 가까울수록 일치)")
 
     lines += ["", "[상태 변경]"]
     if not status_logs:

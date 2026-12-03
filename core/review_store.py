@@ -1,4 +1,5 @@
 from core import memos
+from core.history import AI_ALGORITHM
 from core.workflow import ADMIN, ASSIGNED, COMPLETED, IN_REVIEW, RE_REVIEW, RECEIVED, REVIEWER
 
 ACTIVE_STATUSES = (ASSIGNED, IN_REVIEW, RE_REVIEW)
@@ -63,6 +64,9 @@ class FirestoreReviewStore:
 
     def list_histories(self, case_id):
         return self._where("processing_history", "case_id", case_id)
+
+    def list_ai_histories(self):
+        return self._where("processing_history", "algorithm", AI_ALGORITHM)
 
     def apply_transition(self, case_id, expected_from, to_status, assignee_uid, log):
         from google.cloud import firestore
