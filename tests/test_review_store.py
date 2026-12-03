@@ -273,3 +273,78 @@ def test_missing_fields_show_dash(store):
     assert "환자 - · - · 검사일 -" in texts(at)
     table = at.dataframe[0].value
     assert list(table.iloc[0][["환자 ID", "검사", "검사일"]]) == ["-", "-", "-"]
+
+
+def ai_history(n, verdict="잘된 사례", path="results/C1/a.png"):
+    return {
+        "id": f"h{n}", "case_id": "C1", "algorithm": "ai_seg", "algorithm_version": "mobilesam-onnx-1.0",
+        "slice_index": 28, "executed_at": f"2026-12-03T03:{n:02d}:00+00:00", "result_path": path,
+        "params": {"model": "MobileSAM (ONNX)", "input": "CT+PET", "prompt": "box",
+                   "source": "https://github.com/ChaoningZhang/MobileSAM"},
+        "features": {"ai_area_mm2": 1234.5, "ai_px": 1290, "dice": 0.8231, "box_dice": 0.612,
+                     "verdict": verdict},
+    }
+
+
+@pytest.fixture
+def fake_image(monkeypatch):
+    import numpy as np
+    from core import history
+    calls = []
+
+    def load(root, rel_path):
+        calls.append(rel_path)
+        if rel_path == "missing.png":
+            raise history.HistoryError(f"결과 영상 파일을 찾을 수 없습니다 ({rel_path}).")
+        return np.zeros((8, 8, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(history, "load_result_image", load)
+    return calls
+
+
+def test_review_page_without_ai_result(store):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    at = open_page(REVIEWER_USER)
+    assert "AI 분할 결과 (0)" in [h.value for h in at.subheader]
+    assert "저장된 AI 분할 결과가 없습니다" in texts(at)
+
+
+def test_review_page_shows_ai_result(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    store.histories = [ai_history(5),
+                       {"id": "o1", "case_id": "C1", "algorithm": "otsu", "slice_index": 28,
+                        "executed_at": "2026-12-03T03:00:00+00:00", "params": {}, "features": {}}]
+    at = open_page(REVIEWER_USER)
+    assert not at.exception
+    assert "AI 분할 결과 (1)" in [h.value for h in at.subheader]
+    assert "모델: MobileSAM (ONNX) (mobilesam-onnx-1.0) · 출처 https://github.com/ChaoningZhang/MobileSAM" in texts(at)
+    assert "빨강 = AI 결과 · 초록 = 정답(RTSTRUCT)" in texts(at)
+    assert "Dice 0.823 (박스 전체 0.612) · 잘된 사례" in texts(at)
+    assert fake_image == ["results/C1/a.png"]
+
+
+def test_review_page_missing_ai_image(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    store.histories = [ai_history(5, path="missing.png")]
+    at = open_page(REVIEWER_USER)
+    assert not at.exception
+    assert "결과 영상 파일을 찾을 수 없습니다" in texts(at)
+    assert "잘된 사례" in texts(at)
+
+
+def test_review_page_shows_latest_six(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    store.histories = [ai_history(n) for n in range(8)]
+    at = open_page(REVIEWER_USER)
+    assert "AI 분할 결과 (8)" in [h.value for h in at.subheader]
+    assert len(fake_image) == 6
+    assert "최근 6건만 보여 줍니다 (전체 8건)" in texts(at)
+
+
+def test_report_draft_on_page_includes_ai(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    store.histories = [ai_history(5)]
+    at = open_page(REVIEWER_USER)
+    draft = [t for t in at.text_area if t.label == "리포트 작성"][0].value
+    assert "[AI 분할 결과]" in draft
+    assert "Dice 0.823" in draft

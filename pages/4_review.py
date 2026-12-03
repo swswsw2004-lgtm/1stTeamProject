@@ -8,6 +8,7 @@ from core import memos as mm
 from core import workflow as wf
 from core.auth import require_login
 from core.firebase import get_db
+from core.history import AI_ALGORITHM, HistoryError, load_result_image
 from core.review_store import FirestoreReviewStore, group_cases
 
 KST = timezone(timedelta(hours=9))
@@ -20,6 +21,11 @@ if user["role"] not in (wf.REVIEWER, wf.ADMIN):
     st.stop()
 
 store = FirestoreReviewStore(get_db())
+
+try:
+    STORAGE = st.secrets.get("storage_dir", "./data/storage")
+except Exception:
+    STORAGE = "./data/storage"
 
 
 def to_kst(text):
@@ -109,6 +115,30 @@ for to_status in wf.next_statuses(case, user):
             finish(wf.change_status(store, case_id, wf.COMPLETED, user,
                                     expected_from=case["status"]))
 
+histories = store.list_histories(case_id)
+ai_results = sorted([h for h in histories if h.get("algorithm") == AI_ALGORITHM],
+                    key=lambda h: h.get("executed_at") or "", reverse=True)
+
+st.divider()
+st.subheader(f"AI 분할 결과 ({len(ai_results)})")
+if not ai_results:
+    st.write("저장된 AI 분할 결과가 없습니다. 영상처리 화면에서 AI 결과를 저장하면 여기에 나옵니다.")
+else:
+    for line in mm.ai_models(ai_results):
+        st.caption(line)
+    st.caption("빨강 = AI 결과 · 초록 = 정답(RTSTRUCT) · 노랑 = AI에게 준 박스")
+    cols = st.columns(3)
+    for i, h in enumerate(ai_results[:6]):
+        with cols[i % 3]:
+            try:
+                pic = load_result_image(STORAGE, h.get("result_path") or "")
+                st.image(pic[..., ::-1] if pic.ndim == 3 else pic, width="stretch")
+            except HistoryError as e:
+                st.warning(str(e))
+            st.caption(mm.ai_line(h)[2:])
+    if len(ai_results) > 6:
+        st.caption(f"최근 6건만 보여 줍니다 (전체 {len(ai_results)}건).")
+
 st.divider()
 can_edit, why = wf.check_can_edit_memo(case, user)
 _, memo_list = mm.list_case_memos(store, case_id, user)
@@ -141,7 +171,7 @@ if report:
         edit_form(report)
     show_edits(report)
 elif can_edit:
-    draft = mm.build_report_draft(case, store.list_histories(case_id), store.list_status_logs(case_id))
+    draft = mm.build_report_draft(case, histories, store.list_status_logs(case_id))
     with st.form("new_report", clear_on_submit=True):
         text = st.text_area("리포트 작성", value=draft, height=300, max_chars=mm.MAX_LENGTH)
         if st.form_submit_button("리포트 저장", type="primary"):
