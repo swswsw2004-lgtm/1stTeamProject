@@ -3,7 +3,7 @@ numpy
 pydicom
 matplotlib
 pytest
-streamlit
+streamlit==1.67.0
 firebase-admin
 requests
 pandas

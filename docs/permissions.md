@@ -64,7 +64,7 @@
 | ② 화면 | 각 페이지 맨 위 (`require_login`, `require_role`, 역할 확인) | 메뉴를 거치지 않고 화면 파일이 실행되는 경우 |
 | ③ 저장 함수 | `create_case`, `register_group`, `change_status`, `write_memo`, `edit_memo`, `save_history` | 저장 직전에 다시 검사. 거절되면 Firestore와 저장 폴더에 아무것도 쓰지 않음 |
 
-## 4. 자동 테스트 (`tests/test_permissions.py`, 90개)
+## 4. 자동 테스트 (`tests/test_permissions.py` 92개 + `tests/test_permissions_pages.py` 19개)
 
 | 테스트 | 확인 내용 |
 |---|---|
@@ -74,6 +74,7 @@
 | `test_로그인_안_하면_모든_화면_거절` | 화면 5개 모두 |
 | `test_거절된_…_안_씀` | 거절된 상태 변경·메모·케이스 등록·영상 등록·처리 이력이 DB와 폴더에 아무것도 쓰지 않는지 |
 | 그 밖 | 재검토 상태 권한, 검토 중이 아닐 때 메모·이력 불가, 검토 담당자가 아닌 사람에게 배정 불가 |
+| `test_permissions_pages.py` | `core/menu.py`의 MENU 전체를 자동으로 돌며 ① 로그인 없이 모든 화면 거절 ② 메뉴에 없는 역할·알 수 없는 역할로 직접 열면 거절. **새 화면이 MENU에 추가되면 자동으로 검사 대상이 됨** (12/3, 워크리스트·판독 뷰어 추가 때 도입) |
 
 12/2 점검에서 영상처리 화면(AI 분할 포함)에 ②단계 잠금이 없던 것을 발견해 `require_role`을 추가했다. 추가 전 코드에서는 위 화면 접근 테스트 2개가 실패하는 것을 확인했다.
 
