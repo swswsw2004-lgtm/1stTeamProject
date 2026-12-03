@@ -122,6 +122,21 @@ tumor_metrics/{metric_id}           종양 정량 결과 (특화, W3)   (역할3
 - `result_path`: AI 결과를 겹친 영상(빨강 = AI, 초록 = 정답, 노랑 = 박스)
 - 재현 확인은 결과 영상 비교 대신, 같은 설정으로 AI를 다시 돌려 `ai_px`와 `dice`가 같은지 본다
 
+**AI 분류 기록** (`algorithm` = `ai_cls`, 역할3 AI task ② "종양 장 찾기")
+- `algorithm_version`: `mobilenetv3s-cls-1.0` (core/ai_cls.py `CLS_MODEL_VERSION`)
+- `slice_index`: 최고 확률 장 (0부터, 화면 번호는 +1) · `window`: `{"level": 40, "width": 400}` (분류 입력 고정 창) · `roi`: `null`
+- `params`: `model`(`MobileNetV3-Small (전이학습, ONNX)`), `version`, `source`(사전학습·학습 데이터 설명), `input`(`CT+PET`), `rtstruct`(정답 비교에 쓴 RTSTRUCT, 없으면 `null`)
+- `features`: `top_slice`(최고 확률 장, **1부터**), `top_prob`, `n_slices`, `threshold`(검증에서 정한 기준값), `n_above`(기준값 넘는 장 수),
+  정답이 있으면 `truth_slices`, `hit`(최고 확률 장이 정답 종양 장인지 true/false), `auc`, `sensitivity`, `specificity`
+- `result_path`: 장별 확률 그래프 그림 (회색 = 정답 종양 장, 파랑 = 확률, 빨강 = 기준값, 초록 점 = 최고 확률 장)
+
+**종양 부피 기록** (`algorithm` = `tumor_volume`, 특화 기능 ②, RTSTRUCT 정답 윤곽 기준 — AI 결과 아님)
+- `algorithm_version`: `1.0.0` · `slice_index`: 가장 큰 단면 장 (0부터) · `window`, `roi`: `null`
+- `params`: `roi_name`(`GTV_Mass`), `rtstruct`(`RTstruct_CT` 등), `method`
+- `features`: `volume_ml`, `num_slices`(윤곽 있는 장 수), `max_area_mm2`, `max_slice`(**1부터**), `slice_spacing_mm`, `mean_pet`(종양 안 PET 평균, PET 없으면 `null`), `pet_unit`(예 `BQML`)
+- `result_path`: 가장 큰 단면 장에 정답 윤곽(초록)을 그린 그림
+- 같은 케이스에 여러 번 저장될 수 있으므로, 리포트에는 `executed_at`이 가장 최근인 기록을 쓰는 것을 권장
+
 ### 2-5. `memos/{memo_id}` — 담당: 역할4
 | 필드 | 타입 | 설명 | 예 |
 |---|---|---|---|

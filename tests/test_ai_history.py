@@ -72,3 +72,48 @@ def test_rerun_history_refuses_ai():
 ])
 def test_same_ai_result(saved, again, same):
     assert same_ai_result(saved, again) is same
+
+
+# ---------- 분류(ai_cls)·종양 부피(tumor_volume) 기록 ----------
+from core.ai_cls import CLS_MODEL_VERSION, cls_curve_image, cls_features          # noqa: E402
+from core.history import AI_CLS_ALGORITHM, TUMOR_ALGORITHM, is_record_only        # noqa: E402
+from core.tumor import tumor_features                                             # noqa: E402
+
+
+def test_cls_features_with_truth():
+    p = np.array([0.1, 0.2, 0.9, 0.6, 0.05])
+    y = np.array([0, 1, 1, 0, 0])
+    f = cls_features(p, 0.5, y)
+    assert f["top_slice"] == 3 and f["top_prob"] == 0.9 and f["n_above"] == 2 and f["n_slices"] == 5
+    assert f["hit"] is True and f["truth_slices"] == 2 and f["sensitivity"] == 0.5
+
+
+def test_cls_features_without_truth():
+    f = cls_features(np.array([0.3, 0.1]), 0.5)
+    assert f["top_slice"] == 1 and "hit" not in f
+
+
+def test_cls_curve_image_shape():
+    img = cls_curve_image(np.linspace(0, 1, 30), 0.4, np.r_[np.zeros(20), np.ones(10)], current=5)
+    assert img.shape == (240, 900, 3) and img.dtype == np.uint8
+
+
+def test_tumor_features():
+    tm = {"volume_ml": 123.456, "num_slices": 30, "max_area_mm2": 4567.89, "max_index": 28,
+          "slice_spacing_mm": 3.27, "mean_value": 9073.2, "value_unit": "BQML"}
+    f = tumor_features(tm)
+    assert f == {"volume_ml": 123.46, "num_slices": 30, "max_area_mm2": 4567.9, "max_slice": 29,
+                 "slice_spacing_mm": 3.27, "mean_pet": 9073.2, "pet_unit": "BQML"}
+    assert tumor_features(tm | {"mean_value": None, "value_unit": ""})["mean_pet"] is None
+
+
+@pytest.mark.parametrize("alg, version", [(AI_CLS_ALGORITHM, CLS_MODEL_VERSION), (TUMOR_ALGORITHM, "1.0.0")])
+def test_history_doc_for_records(alg, version):
+    doc = build_history_doc("C", None, 28, alg, {"model": "x"}, None, None, {"a": 1}, "r.png", "u1")
+    assert doc["algorithm_version"] == version and doc["roi"] is None and is_record_only(doc)
+
+
+def test_rerun_refuses_records():
+    for alg in (AI_CLS_ALGORITHM, TUMOR_ALGORITHM):
+        with pytest.raises(HistoryError, match="다시 계산"):
+            rerun_history({"algorithm": alg}, np.zeros((4, 4)))
