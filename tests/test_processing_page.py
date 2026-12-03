@@ -278,3 +278,66 @@ def test_ai_result_saved_to_history(ct_with_tumor, fake_db, monkeypatch):
     # 재현 확인: 같은 설정으로 다시 추론하면 같은 결과
     [b for b in at.button if "다시 실행" in b.label][0].click().run()
     assert any("재현 성공" in s.value for s in at.success)
+
+
+# ---------------------------------------------------------------
+# 7. AI 종양 장 찾기 (분류) — 가짜 분류 모델로 화면 흐름 확인
+# ---------------------------------------------------------------
+@pytest.fixture
+def ct_pet_tumor(ct_with_tumor):
+    """ct_with_tumor에 같은 좌표계의 PET(CT 파일을 PT로 복사)을 추가한다."""
+    from pydicom.uid import generate_uid
+    folder = Path(ct_with_tumor)
+    suid = generate_uid()
+    pet_dir = folder / "pet"
+    pet_dir.mkdir()
+    for f in sorted(folder.glob("[0-9]*.dcm")):
+        ds = pydicom.dcmread(f)
+        ds.Modality, ds.SeriesInstanceUID, ds.SOPInstanceUID = "PT", suid, generate_uid()
+        ds.SeriesDescription = "PET AC"
+        ds.save_as(pet_dir / f.name)
+    return ct_with_tumor
+
+
+class _FakeCls:
+    def __init__(self, *a, **k):
+        pass
+
+    def predict(self, batch):
+        import numpy as np
+        p = np.linspace(0.1, 0.2, len(batch)).astype("float32")
+        p[2] = 0.95                                   # 3번 장이 가장 종양 같음 (정답 윤곽은 2~4번 장)
+        return p
+
+
+def test_cls_section_finds_top_slice(ct_pet_tumor, monkeypatch):
+    import streamlit as st
+    import core.ai_cls
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    monkeypatch.setattr(core.ai_cls, "ClsOnnx", _FakeCls)
+    at = open_page(ct_pet_tumor)
+    at.toggle(key="cls_on").set_value(True).run()
+    assert not at.exception
+    labels = {m.label: m.value for m in at.metric}
+    assert labels["최고 확률 장"] == "3번"
+    at.button(key="cls_jump").click().run()
+    assert at.session_state["slice_idx"] == 3
+    assert any("적중" in s.value for s in at.success)
+
+
+def test_cls_section_without_model(ct_pet_tumor, monkeypatch, tmp_path):
+    import streamlit as st
+    st.cache_resource.clear()                          # 앞 테스트의 가짜 모델·결과가 캐시에 남지 않게
+    st.cache_data.clear()
+    monkeypatch.chdir(tmp_path)                        # weights/ 없는 곳
+    at = open_page(ct_pet_tumor)
+    at.toggle(key="cls_on").set_value(True).run()
+    assert not at.exception
+    assert any("분류 모델 파일이 없습니다" in i.value for i in at.info)
+
+
+def test_cls_section_without_pet(ct_with_tumor):
+    at = open_page(ct_with_tumor)
+    at.toggle(key="cls_on").set_value(True).run()
+    assert any("PET이 없어" in i.value for i in at.info)
