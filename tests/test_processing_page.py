@@ -240,3 +240,41 @@ def test_ai_section_off_by_default(ct_folder):
     at = open_page(ct_folder)
     assert at.toggle(key="ai_on").value is False
     assert not [r for r in at.radio if r.label == "AI 입력 영상"]
+
+
+# ---------------------------------------------------------------
+# 7+9. AI 3단계: AI 결과를 처리 이력으로 저장 → 사례 모아 보기 → 재현 확인 (가짜 모델 사용)
+# ---------------------------------------------------------------
+class _FakeSam:
+    def __init__(self, *a, **k):
+        pass
+
+    def embed(self, image):
+        return None, 1.0, image.shape[:2]
+
+    def segment_embedded(self, emb, scale, shape, box):
+        import numpy as np
+        yy, xx = np.mgrid[:shape[0], :shape[1]]
+        return (yy - 64) ** 2 + (xx - 64) ** 2 < 15 ** 2, 0.9
+
+
+def test_ai_result_saved_to_history(ct_with_tumor, fake_db, monkeypatch):
+    import core.ai_seg, core.images
+    monkeypatch.setattr(core.ai_seg, "SamOnnx", _FakeSam)
+    uid = pydicom.dcmread(next(Path(ct_with_tumor).glob("[0-9]*.dcm"))).SeriesInstanceUID
+    monkeypatch.setattr(core.images, "list_images", lambda store, cid: [{"id": "img1", "series_uid": uid}])
+    _set_case(fake_db, ct_with_tumor)
+    at = open_page(ct_with_tumor)
+    at.toggle(key="ai_on").set_value(True).run()
+    assert not at.exception
+    at.radio(key="hist_target").set_value("ai").run()
+    [b for b in at.button if "처리 이력 저장" in b.label][0].click().run()
+    assert any("저장했습니다" in s.value for s in at.success)
+    doc = next(iter(_FakeHistoryStore.docs.values()))
+    assert doc["algorithm"] == "ai_seg" and doc["params"]["input"] in ("CT", "CT+PET", "PET")
+    assert doc["features"]["verdict"] in ("잘된 사례", "안된 사례", "정답 없음") and doc["roi_applied"]
+    assert any("AI 사례 모아 보기" in e.label for e in at.expander)
+
+    # 재현 확인: 같은 설정으로 다시 추론하면 같은 결과
+    [b for b in at.button if "다시 실행" in b.label][0].click().run()
+    assert any("재현 성공" in s.value for s in at.success)

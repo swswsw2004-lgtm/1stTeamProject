@@ -29,6 +29,9 @@ import cv2
 import numpy as np
 
 MODEL_NAME = "MobileSAM (ONNX)"
+MODEL_VERSION = "mobilesam-onnx-1.0"                # 모델 파일이나 입력 만드는 방법이 바뀌면 올린다 (처리 이력에 저장)
+MODEL_SOURCE = "https://github.com/ChaoningZhang/MobileSAM"
+GOOD_GAIN = 0.05                                    # 박스 전체 칠하기보다 Dice가 이만큼 이상 높으면 '잘된 사례'
 ENCODER = Path("weights/mobile_sam_encoder.onnx")
 DECODER = Path("weights/mobile_sam_decoder.onnx")
 INPUT_SIZE = 1024                                   # SAM 인코더 입력 크기
@@ -119,3 +122,25 @@ def make_input(mode: str, ct8: np.ndarray, pet8: np.ndarray | None = None) -> np
     if mode == "CT+PET":
         return np.dstack([ct8, pet8, ct8])
     raise AiSegError(f"알 수 없는 입력 방식입니다: {mode}")
+
+
+def ai_features(mask: np.ndarray, score: float, px_mm2: float, box, truth: np.ndarray | None = None) -> dict:
+    """처리 이력(features)에 남길 AI 결과 값.
+    정답(truth)이 있으면 Dice·민감도·정밀도, 박스를 통째로 칠한 기준값과의 차이, 잘된/안된 사례 판정까지 넣는다."""
+    from core.tumor import overlap
+    mask = mask.astype(bool)
+    out = {"ai_area_mm2": round(float(mask.sum()) * px_mm2, 1), "ai_px": int(mask.sum()),
+           "model_score": round(float(score), 3)}
+    if truth is None or not truth.any():
+        out["verdict"] = "정답 없음"
+        return out
+    x, y, w, h = (int(v) for v in box)
+    box_mask = np.zeros_like(truth, dtype=bool)
+    box_mask[y:y + h, x:x + w] = True
+    o, b = overlap(mask, truth), overlap(box_mask, truth)
+    gain = round(o["dice"] - b["dice"], 3)
+    out.update({"dice": o["dice"], "sensitivity": o["sensitivity"], "precision": o["precision"],
+                "box_dice": b["dice"], "dice_gain": gain,
+                "truth_area_mm2": round(float(truth.sum()) * px_mm2, 1),
+                "verdict": "잘된 사례" if gain >= GOOD_GAIN else "안된 사례"})
+    return out

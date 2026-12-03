@@ -114,6 +114,14 @@ tumor_metrics/{metric_id}           종양 정량 결과 (특화, W3)   (역할3
 | `executed_at` | string (ISO) | 실행 시간 | |
 | `source_history_id` | string \| null | 다른 이력을 다시 실행해서 만든 기록이면 그 이력 ID | `null` |
 
+**AI 분할 기록** (`algorithm` = `ai_seg`, 역할3 AI 3단계): 같은 컬렉션에 아래처럼 저장한다
+- `algorithm_version`: 모델 버전 `mobilesam-onnx-1.0` (core/ai_seg.py `MODEL_VERSION`)
+- `params`: `{"model": "MobileSAM (ONNX)", "input": "CT+PET", "prompt": "box", "source": "https://github.com/ChaoningZhang/MobileSAM"}`
+- `roi`: AI에게 준 박스, `roi_applied`: 항상 `true`
+- `features`: `ai_area_mm2`, `ai_px`, `model_score`, (정답이 있으면) `dice`, `sensitivity`, `precision`, `box_dice`(박스 전체 칠하기 기준값), `dice_gain`, `truth_area_mm2`, `verdict`(`잘된 사례` / `안된 사례` / `정답 없음`)
+- `result_path`: AI 결과를 겹친 영상(빨강 = AI, 초록 = 정답, 노랑 = 박스)
+- 재현 확인은 결과 영상 비교 대신, 같은 설정으로 AI를 다시 돌려 `ai_px`와 `dice`가 같은지 본다
+
 ### 2-5. `memos/{memo_id}` — 담당: 역할4
 | 필드 | 타입 | 설명 | 예 |
 |---|---|---|---|
