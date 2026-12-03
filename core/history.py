@@ -12,6 +12,8 @@
      - 원본 영상은 읽기만 하고, 결과는 storage_root/results/<케이스ID>/<이력ID>.png 에 따로 저장
   3) 역할4 검토 화면은 review_store.list_histories(case_id)로 이 기록을 읽어 리포트 초안에 넣는다
   4) rerun_history()로 저장된 설정(창·알고리즘·파라미터·ROI) 그대로 다시 실행해 같은 결과인지 확인한다
+  5) AI 분할 결과도 algorithm="ai_seg"로 같은 컬렉션에 남긴다 (모델·입력 영상·박스·면적·Dice·잘된/안된 사례)
+     재현은 화면에서 AI를 다시 돌려 same_ai_result()로 픽셀 수와 Dice를 비교한다
 
 사용 예:
     from core.history import FirestoreHistoryStore, new_request_id, save_history
@@ -28,11 +30,17 @@ from pathlib import Path, PurePosixPath
 import cv2
 import numpy as np
 
+from core.ai_seg import MODEL_VERSION
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.workflow import EDITABLE_STATUSES, COMPLETED, REVIEWER, is_logged_in
 
 COLLECTION = "processing_history"
 ROI_KEYS = ("x", "y", "w", "h")
+AI_ALGORITHM = "ai_seg"   # AI 종양 분할(MobileSAM). 영상처리 알고리즘 목록(ALGORITHMS)과 따로 둔다 (선택 상자에 안 나오게)
+
+
+def is_ai(history: dict) -> bool:
+    return history.get("algorithm") == AI_ALGORITHM
 
 
 class HistoryError(ValueError):
@@ -106,11 +114,14 @@ def build_history_doc(case_id: str, image_id: str | None, slice_index: int | Non
                       result_path: str, executed_by: str, source_history_id: str | None = None,
                       roi_applied: bool = False, now: str | None = None) -> dict:
     """docs/firestore.md 2-4 필드 + window, roi_applied, source_history_id.
-    roi_applied: 알고리즘(Otsu)을 ROI 안에서만 계산했는지 (False면 roi는 통계용으로만 쓴 것)"""
+    roi_applied: 알고리즘(Otsu)을 ROI 안에서만 계산했는지 (False면 roi는 통계용으로만 쓴 것)
+    algorithm == "ai_seg": AI 분할 기록. roi = AI에게 준 박스, params = 모델·입력 영상, 버전 = 모델 버전"""
     if not case_id:
         raise HistoryError("케이스 ID가 없습니다.")
-    if algorithm not in ALGORITHMS:
+    if algorithm not in ALGORITHMS and algorithm != AI_ALGORITHM:
         raise HistoryError(f"지원하지 않는 알고리즘입니다: {algorithm}")
+    if algorithm == AI_ALGORITHM and roi is None:
+        raise HistoryError("AI 분할 기록에는 AI에게 준 박스(ROI)가 있어야 합니다.")
     if window is not None and not {"level", "width"} <= set(window):
         raise HistoryError("창(window)에는 level과 width가 있어야 합니다.")
     return _plain({
@@ -118,7 +129,7 @@ def build_history_doc(case_id: str, image_id: str | None, slice_index: int | Non
         "image_id": image_id,
         "slice_index": None if slice_index is None else int(slice_index),
         "algorithm": algorithm,
-        "algorithm_version": ALGO_VERSION,
+        "algorithm_version": MODEL_VERSION if algorithm == AI_ALGORITHM else ALGO_VERSION,
         "params": dict(params or {}),
         "window": dict(window) if window is not None else None,
         "roi": _roi_dict(roi),
@@ -221,6 +232,8 @@ def list_histories(store, case_id: str) -> list[dict]:
 # ---------------------------------------------------------------
 def rerun_history(history: dict, hu_slice: np.ndarray):
     """저장된 창·알고리즘·파라미터·ROI로 같은 슬라이스를 다시 처리한다. (결과 영상, 특징값)"""
+    if is_ai(history):
+        raise HistoryError("AI 분할 기록은 화면에서 AI를 다시 실행해 면적과 Dice로 비교합니다.")
     window = history.get("window") or {"level": 40, "width": 400}
     try:
         img = window_to_uint8(hu_slice, level=window["level"], width=window["width"])
@@ -229,6 +242,12 @@ def rerun_history(history: dict, hu_slice: np.ndarray):
         return run_algorithm(history["algorithm"], img, history.get("params") or {}, roi=roi_tuple)
     except (ProcessingError, KeyError) as e:
         raise HistoryError(f"저장된 설정으로 다시 실행할 수 없습니다: {e}") from e
+
+
+def same_ai_result(saved: dict, again: dict) -> bool:
+    """AI 재현 확인: 다시 계산한 마스크 픽셀 수와 Dice가 저장된 값과 같은지."""
+    keys = [k for k in ("ai_px", "dice") if k in saved]
+    return bool(keys) and all(saved.get(k) == again.get(k) for k in keys)
 
 
 def same_result(a: np.ndarray, b: np.ndarray) -> bool:
