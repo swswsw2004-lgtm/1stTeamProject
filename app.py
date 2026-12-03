@@ -24,7 +24,17 @@ DATA_NOTICE = (
 )
 
 
+# 로그인 화면에서는 사이드바 칸과 여닫기 버튼을 숨긴다.
+# 다른 화면에서 로그아웃하면 Streamlit이 이전 화면의 빈 사이드바를 남겨 두는 경우가 있어서 (12/3 발견)
+HIDE_SIDEBAR = """<style>
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"] {
+    display: none;
+}
+</style>"""
+
+
 def login_page():
+    st.markdown(HIDE_SIDEBAR, unsafe_allow_html=True)
     st.title("🩻 PET/CT 융합 기반 교육용 웹 PACS")
     with st.form("login_form"):
         email = st.text_input("이메일")

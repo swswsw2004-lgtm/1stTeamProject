@@ -46,6 +46,8 @@ def test_login_screen_before_login():
     assert not at.exception
     assert len(at.text_input) == 2          # 이메일, 비밀번호
     assert len(at.sidebar.button) == 0      # 로그아웃 버튼 없음
+    # 다른 화면에서 로그아웃해도 빈 사이드바가 남지 않도록 로그인 화면은 사이드바를 숨긴다 (12/3)
+    assert any('stSidebar' in m.value for m in at.markdown)
 
 
 @pytest.mark.parametrize("role, label", [
@@ -66,3 +68,14 @@ def test_registrar_cannot_open_dashboard_page():
     at.run()
     with pytest.raises(ValueError):          # 메뉴에 등록되지 않은 화면
         at.switch_page("pages/5_dashboard.py")
+
+
+def test_logout_shows_login_without_sidebar():
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.session_state["user"] = User("u-adm", "adm@test.com", "관리자1", "admin")
+    at.run()
+    at.sidebar.button(key="logout").click().run()
+    assert not at.exception
+    assert "user" not in at.session_state
+    assert len(at.text_input) == 2                     # 로그인 화면으로 돌아옴
+    assert any('stSidebar' in m.value for m in at.markdown)   # 사이드바 숨김 적용
