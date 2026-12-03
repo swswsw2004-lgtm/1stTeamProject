@@ -5,7 +5,7 @@
 
 이 파일이 하는 일
   1) 로그인 전: 로그인 화면만 보여 준다 (다른 화면 메뉴 자체가 없음)
-  2) 로그인 후: 역할에 맞는 메뉴만 보여 주고, 모든 화면 사이드바에 이름·역할·로그아웃을 표시
+  2) 로그인 후: 홈에 역할에 맞는 큰 아이콘만 보여 주고(왼쪽 메뉴 숨김), 다른 화면 위쪽에 홈으로·로그아웃 줄
   3) 메뉴 이름을 한글로 (파일 이름 1_cases.py 대신 '케이스')
 
 주의: 메뉴에서 숨기는 것은 '편의'일 뿐 보안이 아니다.
@@ -14,7 +14,7 @@
 import streamlit as st
 
 from core.auth import AuthError, current_user, login, logout
-from core.menu import menu_for
+from core.menu import TILE_INFO, menu_for
 
 st.set_page_config(page_title="교육용 웹 PACS", page_icon="🩻", layout="wide")
 
@@ -50,16 +50,62 @@ def login_page():
 
 
 def home_page():
+    """로그인 후 첫 화면: 큰 아이콘을 눌러 각 화면으로 들어가는 런처 (실제 의료 AI 플랫폼 첫 화면 참고)."""
     user = current_user()
-    st.title("🩻 PET/CT 융합 기반 교육용 웹 PACS")
-    st.success(f"{user.name or user.email}님, 환영합니다. ({user.role_label})")
-    guide = {
-        "registrar": "**케이스**에서 모의 케이스를 등록하고 CT·PET·RTSTRUCT 영상을 올리세요.",
-        "reviewer": "**검토 업무**에서 배정된 케이스를 열고, **뷰어**와 **영상처리**로 검토한 뒤 메모·리포트를 남기세요.",
-        "admin": "**검토 업무**에서 담당자를 배정하고, **진행 현황**에서 전체 상황을 확인하세요.",
-    }
-    st.write(guide.get(user.role, "왼쪽 메뉴에서 작업을 선택하세요."))
-    st.caption(DATA_NOTICE)
+    items = [(path, title, icon) for group in menu_for(user.role).values() for path, title, icon in group]
+    # 스타일은 <style> 하나에 모두 넣는다 (여러 개로 나누면 일부가 적용되지 않음)
+    rules = ["""
+.block-container {padding-top: 3.2rem; max-width: 1250px;}
+.home-title {font-size: 2.6rem !important; font-weight: 800; color: #F1F5F9; margin: 0; line-height: 1.15;}
+.home-line {border-top: 2px solid #9AA6B2; width: 75%; margin: 1.1rem 0;}
+.home-sub {color: #9AA6B2; font-size: 0.95rem;} .home-sub b {color: #E2E8F0; font-size: 1.05rem;}
+.home-box {border: 1px solid #3A414A; border-radius: 4px; padding: 0.9rem 1rem; color: #C5CED8;
+           font-size: 0.85rem; line-height: 1.6; margin-top: 1.4rem;}
+.tile-name {text-align: center; color: #E2E8F0; font-size: 0.95rem; font-weight: 600; margin-top: 0.5rem;}
+.tile-desc {text-align: center; color: #7D8A99; font-size: 0.74rem; line-height: 1.35; min-height: 3em;
+            padding: 0 0.6rem;}
+div[class*="st-key-tile_"] {display: flex; justify-content: center;}
+div[class*="st-key-tile_"] button {width: 132px !important; height: 132px !important; min-height: 132px;
+    border-radius: 50% !important; background: #12161B !important; border-width: 5px !important;
+    border-style: solid !important; padding: 0 !important; transition: transform .12s, box-shadow .12s;}
+div[class*="st-key-tile_"] button p {font-size: 3.2rem !important; line-height: 1 !important; margin: 0;}
+div[class*="st-key-tile_"] button:hover {transform: scale(1.06);}
+"""]
+    for i, (path, _, _) in enumerate(items):
+        color = TILE_INFO.get(path, ("#9AA6B2", ""))[0]
+        rules.append(f"div.st-key-tile_{i} button {{border-color: {color} !important;}}"
+                     f"div.st-key-tile_{i} button:hover {{box-shadow: 0 0 20px {color}99;}}")
+    st.markdown("<style>" + "\n".join(rules) + "</style>", unsafe_allow_html=True)
+
+    left, right = st.columns([1, 2.6], gap="large")
+    with left:
+        st.markdown('<div class="home-title">PET/CT<br>Web PACS</div><div class="home-line"></div>'
+                    '<div class="home-sub">Select a module on<br><b>교육용 PET/CT 판독 플랫폼</b></div>',
+                    unsafe_allow_html=True)
+        guide = {
+            "registrar": "케이스를 등록하고 CT·PET·RTSTRUCT 영상을 올리세요.",
+            "reviewer": "워크리스트에서 검사를 고르고, 판독 뷰어에서 영상과 AI 분할 결과를 확인한 뒤 판독문을 작성하세요.",
+            "admin": "검토 업무에서 담당자를 배정하고, 진행 현황에서 전체 상황을 확인하세요.",
+        }
+        st.markdown(f'<div class="home-box"><b>{user.name or user.email}</b> · {user.role_label}<br><br>'
+                    f'{guide.get(user.role, "")}<br><br>AI: 종양 장 찾기(MobileNetV3 분류) + 종양 분할(MobileSAM), 입력 CT+PET<br>'
+                    f'<span style="color:#7D8A99">{DATA_NOTICE}</span></div>', unsafe_allow_html=True)
+        st.write("")
+        if st.button("로그아웃", key="logout"):
+            logout()
+            st.rerun()
+    with right:
+        per_row = 3
+        for start in range(0, len(items), per_row):
+            cols = st.columns(per_row)
+            for col, (i, (path, title, icon)) in zip(cols, enumerate(items[start:start + per_row], start)):
+                with col:
+                    if st.button(icon, key=f"tile_{i}", help=title):
+                        st.switch_page(path)
+                    st.markdown(f'<div class="tile-name">{title}</div>'
+                                f'<div class="tile-desc">{TILE_INFO.get(path, ("", ""))[1]}</div>',
+                                unsafe_allow_html=True)
+            st.write("")
 
 
 user = current_user()
@@ -69,16 +115,37 @@ if user is None:
     st.navigation([st.Page(login_page, title="로그인", icon="🔐")], position="hidden").run()
     st.stop()
 
-# 로그인 후: 모든 화면 공통 사이드바 (이 파일은 어떤 화면을 열어도 먼저 실행된다)
-with st.sidebar:
-    st.markdown(f"**{user.name or user.email}**  \n{user.role_label}")
-    if st.button("로그아웃", key="logout"):
-        logout()
-        st.rerun()
-    st.divider()
-
+# 로그인 후: 왼쪽 메뉴 대신 홈의 큰 아이콘으로 이동 (메뉴는 숨김)
 pages = {"": [st.Page(home_page, title="홈", icon="🏠", default=True)]}
 for group, items in menu_for(user.role).items():
     pages[group] = [st.Page(path, title=title, icon=icon) for path, title, icon in items]
 
-st.navigation(pages).run()
+pg = st.navigation(pages, position="hidden")
+
+# 홈이 아닌 화면 위쪽 공통 줄: 홈으로 · 지금 화면 · 사용자 (로그아웃은 홈에서) (이 파일은 어떤 화면이든 먼저 실행됨)
+if pg.title != "홈":
+    # 스크롤해도 항상 보이게 Streamlit 맨 위 줄(Deploy 왼쪽)에 고정
+    st.markdown("""<style>
+.st-key-topbar {position: fixed; top: 0.6rem; left: 4.2rem; right: 4rem; width: auto !important; max-width: none !important; z-index: 999991;
+                background: transparent;}
+.st-key-topbar [data-testid="stHorizontalBlock"] {align-items: center; gap: 0.6rem;}
+.st-key-topbar button, .st-key-topbar a {padding-top: 0.15rem !important; padding-bottom: 0.15rem !important;
+                min-height: 2.1rem !important;}
+.st-key-topbar p, .st-key-topbar div[data-testid="stMarkdownContainer"] {margin: 0 !important;}
+header[data-testid="stHeader"] {background: #15191E; border-bottom: 1px solid #3A414A;}
+.st-key-topbar a p {white-space: nowrap;}
+.tb-row {display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-width: 0;}
+.tb-title {color: #9AA6B2; white-space: nowrap;}
+.tb-title b {color: #E2E8F0;}
+.tb-user {color: #9AA6B2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;}
+@media (max-width: 900px) {.tb-user {display: none;}}
+</style>""", unsafe_allow_html=True)
+    # 홈으로 버튼(고정 폭) + 나머지(화면 이름 왼쪽, 사용자 오른쪽). 글자는 줄바꿈 없이, 좁으면 사용자 이름 먼저 숨김
+    bar = st.container(key="topbar").columns([1, 7], vertical_alignment="center")
+    bar[0].page_link(pages[""][0], label="홈으로", use_container_width=True)
+    bar[1].markdown(
+        f"<div class='tb-row'><span class='tb-title'>{pg.icon} <b>{pg.title}</b></span>"
+        f"<span class='tb-user'>{user.name or user.email} · {user.role_label}</span></div>",
+        unsafe_allow_html=True)
+
+pg.run()

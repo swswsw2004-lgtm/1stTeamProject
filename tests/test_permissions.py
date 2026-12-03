@@ -120,6 +120,8 @@ def test_검토_담당자가_아닌_사람에게는_배정_불가():
 # 1) 메뉴 — docs/permissions.md 1장 "화면별 권한" 표
 # ---------------------------------------------------------------
 PAGES = {
+    "워크리스트": ("reviewer", "admin"),          # UI 시험본 (로컬 시연용)
+    "판독 뷰어": ("reviewer", "admin"),
     "케이스": ("registrar", "reviewer", "admin"),
     "뷰어 · PET/CT 융합": ("registrar", "reviewer", "admin"),
     "영상처리 · ROI": ("reviewer", "admin"),
@@ -138,6 +140,8 @@ def test_메뉴_권한표(role):
 # 2) 화면 파일을 직접 열어도 막히는지 (메뉴 숨김과 별개의 두 번째 잠금)
 # ---------------------------------------------------------------
 GUARDED = [
+    ("pages/6_reading.py", "registrar"),
+    ("pages/7_worklist.py", "registrar"),
     ("pages/3_processing.py", "registrar"),
     ("pages/3_processing.py", "guest"),
     ("pages/4_review.py", "registrar"),
