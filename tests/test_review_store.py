@@ -356,3 +356,11 @@ def test_list_ai_histories_query(monkeypatch):
     monkeypatch.setattr(store, "_where", lambda *args: calls.append(args) or [])
     assert store.list_ai_histories() == []
     assert calls == [("processing_history", "algorithm", "ai_seg")]
+
+
+def test_list_ai_histories_by_algorithm(monkeypatch):
+    store = review_store.FirestoreReviewStore(None)
+    calls = []
+    monkeypatch.setattr(store, "_where", lambda *args: calls.append(args) or [])
+    store.list_ai_histories("ai_cls")
+    assert calls == [("processing_history", "algorithm", "ai_cls")]

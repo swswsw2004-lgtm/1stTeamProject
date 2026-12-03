@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from core.history import AI_ALGORITHM
+from core.history import AI_ALGORITHM, AI_CLS_ALGORITHM, TUMOR_ALGORITHM
 from core.workflow import STATUS_NAMES, check_can_edit_memo, is_logged_in
 
 MEMO = "memo"
@@ -157,6 +157,29 @@ def ai_line(h):
     return " · ".join(parts)
 
 
+def tumor_line(h):
+    f = h.get("features") or {}
+    parts = [f"- {time_text(h.get('executed_at'))}", f"부피 {number(f.get('volume_ml'), 1)} mL",
+             f"윤곽 있는 슬라이스 {number(f.get('num_slices'))}장",
+             f"가장 큰 단면 {number(f.get('max_area_mm2'))} mm² (슬라이스 {number(f.get('max_slice'))})"]
+    if f.get("mean_pet") is not None:
+        parts.append(f"PET 평균 {number(f['mean_pet'], 1)} {f.get('pet_unit') or ''}".rstrip())
+    return " · ".join(parts)
+
+
+def cls_line(h):
+    f = h.get("features") or {}
+    parts = [f"- {time_text(h.get('executed_at'))}",
+             f"최고 확률 슬라이스 {number(f.get('top_slice'))} (확률 {number(f.get('top_prob'), 3)})",
+             f"기준값 {number(f.get('threshold'), 2)} 이상 {number(f.get('n_above'))}장 / 전체 {number(f.get('n_slices'))}장"]
+    if "hit" in f:
+        parts.append("정답 종양 장 맞음" if f["hit"] else "정답 종양 장 아님")
+        parts.append(f"AUC {number(f.get('auc'), 3)}")
+    else:
+        parts.append("정답 없음")
+    return " · ".join(parts)
+
+
 def ai_models(ai_histories):
     models = []
     for h in ai_histories:
@@ -170,7 +193,10 @@ def ai_models(ai_histories):
 def build_report_draft(case, histories, status_logs):
     histories = sorted(histories, key=lambda h: sort_key(h.get("executed_at")))
     ai_histories = [h for h in histories if h.get("algorithm") == AI_ALGORITHM]
-    others = [h for h in histories if h.get("algorithm") != AI_ALGORITHM]
+    cls_histories = [h for h in histories if h.get("algorithm") == AI_CLS_ALGORITHM]
+    tumors = [h for h in histories if h.get("algorithm") == TUMOR_ALGORITHM]
+    special = (AI_ALGORITHM, AI_CLS_ALGORITHM, TUMOR_ALGORITHM)
+    others = [h for h in histories if h.get("algorithm") not in special]
 
     lines = [
         f"케이스: {case['case_id']} (환자 {case.get('patient_id') or '-'})",
@@ -182,6 +208,20 @@ def build_report_draft(case, histories, status_logs):
     if not others:
         lines.append("- 없음")
     lines += [history_line(h) for h in others]
+
+    lines += ["", "[종양 부피]"]
+    if not tumors:
+        lines.append("- 없음")
+    else:
+        lines.append(tumor_line(tumors[-1]))
+        lines.append("(정답(RTSTRUCT) 윤곽으로 계산한 교육용 값, 가장 최근 기록)")
+
+    lines += ["", "[AI 종양 장 찾기]"]
+    if not cls_histories:
+        lines.append("- 없음")
+    else:
+        lines += ai_models(cls_histories)
+        lines += [cls_line(h) for h in cls_histories]
 
     lines += ["", "[AI 분할 결과]"]
     if not ai_histories:
