@@ -30,6 +30,7 @@ from pathlib import Path, PurePosixPath
 import cv2
 import numpy as np
 
+from core.ai_cls import CLS_MODEL_VERSION
 from core.ai_seg import MODEL_VERSION
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
 from core.workflow import EDITABLE_STATUSES, COMPLETED, REVIEWER, is_logged_in
@@ -39,8 +40,18 @@ ROI_KEYS = ("x", "y", "w", "h")
 AI_ALGORITHM = "ai_seg"   # AI 종양 분할(MobileSAM). 영상처리 알고리즘 목록(ALGORITHMS)과 따로 둔다 (선택 상자에 안 나오게)
 
 
+AI_CLS_ALGORITHM = "ai_cls"        # AI 종양 장 찾기(분류, MobileNetV3-Small). features: top_slice·top_prob·hit 등
+TUMOR_ALGORITHM = "tumor_volume"   # 정답(RTSTRUCT) 종양 부피. features: volume_ml·num_slices·mean_pet 등
+RECORD_VERSIONS = {AI_ALGORITHM: MODEL_VERSION, AI_CLS_ALGORITHM: CLS_MODEL_VERSION, TUMOR_ALGORITHM: "1.0.0"}
+
+
 def is_ai(history: dict) -> bool:
     return history.get("algorithm") == AI_ALGORITHM
+
+
+def is_record_only(history: dict) -> bool:
+    """다시 실행(재현) 버튼 대신 화면에서 다시 계산해 비교하는 기록 (분류, 종양 부피)."""
+    return history.get("algorithm") in (AI_CLS_ALGORITHM, TUMOR_ALGORITHM)
 
 
 class HistoryError(ValueError):
@@ -118,7 +129,7 @@ def build_history_doc(case_id: str, image_id: str | None, slice_index: int | Non
     algorithm == "ai_seg": AI 분할 기록. roi = AI에게 준 박스, params = 모델·입력 영상, 버전 = 모델 버전"""
     if not case_id:
         raise HistoryError("케이스 ID가 없습니다.")
-    if algorithm not in ALGORITHMS and algorithm != AI_ALGORITHM:
+    if algorithm not in ALGORITHMS and algorithm not in RECORD_VERSIONS:
         raise HistoryError(f"지원하지 않는 알고리즘입니다: {algorithm}")
     if algorithm == AI_ALGORITHM and roi is None:
         raise HistoryError("AI 분할 기록에는 AI에게 준 박스(ROI)가 있어야 합니다.")
@@ -129,7 +140,7 @@ def build_history_doc(case_id: str, image_id: str | None, slice_index: int | Non
         "image_id": image_id,
         "slice_index": None if slice_index is None else int(slice_index),
         "algorithm": algorithm,
-        "algorithm_version": MODEL_VERSION if algorithm == AI_ALGORITHM else ALGO_VERSION,
+        "algorithm_version": RECORD_VERSIONS.get(algorithm, ALGO_VERSION),
         "params": dict(params or {}),
         "window": dict(window) if window is not None else None,
         "roi": _roi_dict(roi),
@@ -234,6 +245,8 @@ def rerun_history(history: dict, hu_slice: np.ndarray):
     """저장된 창·알고리즘·파라미터·ROI로 같은 슬라이스를 다시 처리한다. (결과 영상, 특징값)"""
     if is_ai(history):
         raise HistoryError("AI 분할 기록은 화면에서 AI를 다시 실행해 면적과 Dice로 비교합니다.")
+    if is_record_only(history):
+        raise HistoryError("분류·종양 부피 기록은 영상처리 화면 7번·9번에서 다시 계산한 값과 비교합니다.")
     window = history.get("window") or {"level": 40, "width": 400}
     try:
         img = window_to_uint8(hu_slice, level=window["level"], width=window["width"])

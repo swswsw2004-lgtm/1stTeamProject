@@ -256,7 +256,7 @@ def test_build_report_draft(store):
 def test_build_report_draft_empty():
     case = {"case_id": "C9", "status": RECEIVED}
     text = mm.build_report_draft(case, [], [])
-    assert text.count("- 없음") == 3
+    assert text.count("- 없음") == 5
     assert "환자 -" in text
 
 
@@ -343,3 +343,76 @@ def test_report_draft_model_listed_once():
     text = mm.build_report_draft(case, [AI_HISTORY, second], [])
     assert text.count("모델: MobileSAM (ONNX)") == 1
     assert text.index("입력 CT+PET") < text.index("입력 PET ·")
+
+
+TUMOR_HISTORY = {
+    "algorithm": "tumor_volume", "algorithm_version": "1.0.0", "slice_index": 29,
+    "executed_at": "2026-12-03T07:40:00+00:00",
+    "params": {"roi_name": "GTV_Mass", "rtstruct": "RTstruct_CT", "method": "slice sum"},
+    "features": {"volume_ml": 123.456, "num_slices": 12, "max_area_mm2": 1534.2, "max_slice": 30,
+                 "slice_spacing_mm": 3.27, "mean_pet": 5678.25, "pet_unit": "BQML"},
+}
+
+CLS_HISTORY = {
+    "algorithm": "ai_cls", "algorithm_version": "mobilenetv3s-cls-1.0", "slice_index": 30,
+    "executed_at": "2026-12-03T07:30:00+00:00",
+    "params": {"model": "MobileNetV3-Small (전이학습, ONNX)", "version": "mobilenetv3s-cls-1.0",
+               "source": "torchvision MobileNetV3-Small", "input": "CT+PET", "rtstruct": "RTstruct_CT"},
+    "features": {"top_slice": 31, "top_prob": 0.9823, "n_slices": 91, "threshold": 0.4123, "n_above": 14,
+                 "truth_slices": 12, "hit": True, "auc": 0.9512, "sensitivity": 0.917, "specificity": 0.911},
+}
+
+
+def test_report_draft_tumor_section():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    text = mm.build_report_draft(case, [TUMOR_HISTORY], [])
+    tumor = text.split("[종양 부피]")[1].split("[AI 종양 장 찾기]")[0]
+    assert ("- 2026-12-03 16:40 · 부피 123.5 mL · 윤곽 있는 슬라이스 12장 · "
+            "가장 큰 단면 1,534 mm² (슬라이스 30) · PET 평균 5,678.2 BQML") in tumor
+    assert "정답(RTSTRUCT)" in tumor
+
+
+def test_report_draft_tumor_latest_only():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    old = dict(TUMOR_HISTORY, executed_at="2026-12-03T05:00:00+00:00",
+               features=dict(TUMOR_HISTORY["features"], volume_ml=99.0))
+    text = mm.build_report_draft(case, [TUMOR_HISTORY, old], [])
+    assert "부피 123.5 mL" in text
+    assert "부피 99.0 mL" not in text
+
+
+def test_report_draft_tumor_without_pet():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    h = dict(TUMOR_HISTORY, features=dict(TUMOR_HISTORY["features"], mean_pet=None, pet_unit=None))
+    text = mm.build_report_draft(case, [h], [])
+    assert "PET 평균" not in text
+    assert "None" not in text
+
+
+def test_report_draft_cls_section():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    text = mm.build_report_draft(case, [CLS_HISTORY], [])
+    cls = text.split("[AI 종양 장 찾기]")[1].split("[AI 분할 결과]")[0]
+    assert "모델: MobileNetV3-Small (전이학습, ONNX) (mobilenetv3s-cls-1.0) · 출처 torchvision MobileNetV3-Small" in cls
+    assert ("- 2026-12-03 16:30 · 최고 확률 슬라이스 31 (확률 0.982) · 기준값 0.41 이상 14장 / 전체 91장 · "
+            "정답 종양 장 맞음 · AUC 0.951") in cls
+
+
+def test_report_draft_cls_miss_and_no_truth():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    miss = dict(CLS_HISTORY, features=dict(CLS_HISTORY["features"], hit=False))
+    no_truth = dict(CLS_HISTORY, executed_at="2026-12-03T08:00:00+00:00",
+                    features={"top_slice": 5, "top_prob": 0.5, "n_slices": 91, "threshold": 0.41, "n_above": 3})
+    text = mm.build_report_draft(case, [miss, no_truth], [])
+    assert "정답 종양 장 아님 · AUC 0.951" in text
+    assert "최고 확률 슬라이스 5 (확률 0.500) · 기준값 0.41 이상 3장 / 전체 91장 · 정답 없음" in text
+
+
+def test_report_draft_cls_and_tumor_not_in_process():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    text = mm.build_report_draft(case, [CLS_HISTORY, TUMOR_HISTORY, AI_HISTORY], [])
+    process = text.split("[처리 이력]")[1].split("[종양 부피]")[0]
+    assert "- 없음" in process
+    assert "ai_cls" not in text and "tumor_volume" not in text
+    assert (text.index("[처리 이력]") < text.index("[종양 부피]") < text.index("[AI 종양 장 찾기]")
+            < text.index("[AI 분할 결과]") < text.index("[상태 변경]"))

@@ -23,6 +23,7 @@
 - 역할1·2 core.cases / core.images     : 환자 ID로 케이스 찾기, 시리즈 UID로 image_id 찾기
 """
 import json
+import os
 from pathlib import Path
 
 import cv2
@@ -32,9 +33,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from core.auth import require_role
-from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, MODEL_VERSION, AiSegError, SamOnnx, ai_features, make_input,
+from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, AiSegError, SamOnnx, ai_features, make_input,
                          pet_to_uint8)
-from core.ai_cls import (CLS_MODEL_NAME, AiClsError, ClsOnnx, auc_score, cls_input, confusion, pet_volume_u8,
+from core.ai_cls import (CLS_MODEL_NAME, CLS_MODEL_SOURCE, CLS_MODEL_VERSION, CLS_ONNX, CLS_WINDOW, AiClsError, ClsOnnx,
+                         auc_score, cls_curve_image, cls_features, cls_input, confusion, pet_volume_u8,
                          slice_labels, tumor_roi_name)
 from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
@@ -42,12 +44,12 @@ from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algor
 from core.cases import FirestoreCaseStore, list_cases
 from core.firebase import get_db
 from core.fusion import FusionError, draw_contours, pet_on_ct_slice, roi_names
-from core.history import (AI_ALGORITHM, FirestoreHistoryStore, HistoryError, check_can_save_history, is_ai,
+from core.history import (AI_ALGORITHM, AI_CLS_ALGORITHM, RECORD_VERSIONS, TUMOR_ALGORITHM, FirestoreHistoryStore, HistoryError, check_can_save_history, is_ai, is_record_only,
                           list_histories, load_result_image, new_request_id, rerun_history, same_ai_result,
                           same_result, save_history)
 from core.images import FirestoreImageStore, list_images
 from core.roi import clamp_roi_size, roi_from_box, roi_histogram, roi_stats
-from core.tumor import TumorError, mask_on_slice, overlap, tumor_metrics
+from core.tumor import TumorError, mask_on_slice, overlap, tumor_features, tumor_metrics
 from core.workflow import STATUS_NAMES
 
 st.set_page_config(page_title="영상처리", page_icon="🧪", layout="wide")
@@ -112,9 +114,14 @@ def ai_embedding(series_uid, index, mode, level, width, _image):
 
 
 @st.cache_resource(show_spinner="분류 AI 모델을 불러오는 중입니다...")
+def _load_cls(path, mtime):
+    """분류 모델(ONNX)은 앱 전체에서 한 번만 불러온다. 파일 위치·수정 시각이 바뀌면 다시 불러온다."""
+    return ClsOnnx(path)
+
+
 def get_cls():
-    """분류 모델(ONNX)도 앱 전체에서 한 번만 불러온다."""
-    return ClsOnnx()
+    path = os.path.abspath(CLS_ONNX)
+    return _load_cls(path, os.path.getmtime(path) if os.path.exists(path) else None)
 
 
 def load_cls_info() -> dict:
@@ -389,6 +396,8 @@ pt_list = [d for d in others if d["modality"] == "PT"]
 rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
 ref_rt_doc = next((d for d in rt_list if d["description"] == "RTstruct_CT"), rt_list[0] if rt_list else None)
 
+cls_record = None      # 10번에서 처리 이력(ai_cls)으로 저장할 분류 결과
+tumor_record = None    # 10번에서 처리 이력(tumor_volume)으로 저장할 종양 부피
 st.subheader("7. AI 종양 장 찾기 (분류)")
 cls_info = load_cls_info()
 cls_val = cls_info.get("val_metrics") or {}
@@ -442,6 +451,11 @@ if cls_on:
                               xaxis_title="슬라이스 번호", yaxis=dict(title="확률", range=[0, 1.02]),
                               legend=dict(orientation="h", y=1.15))
             st.plotly_chart(fig, width="stretch", key="cls_chart")
+            feats_cls = cls_features(probs, thr, truth_y)
+            cls_record = {"slice": best,
+                          "params": {"model": CLS_MODEL_NAME, "version": CLS_MODEL_VERSION, "source": CLS_MODEL_SOURCE,
+                                     "input": "CT+PET", "rtstruct": ref_rt_doc["description"] if ref_rt_doc else None},
+                          "features": feats_cls, "image": cls_curve_image(probs, thr, truth_y, idx)}
             if truth_y is not None and truth_y.any():
                 hit = bool(truth_y[best])
                 (st.success if hit else st.warning)(
@@ -573,6 +587,16 @@ else:
         if tm["mean_value"] is not None:
             k[3].metric("종양 안 PET 평균", f"{tm['mean_value']:.0f}", tm["value_unit"] or "", delta_color="off")
 
+        # 10번에서 처리 이력(tumor_volume)으로 저장: 가장 큰 단면 장에 윤곽을 그린 그림 (BGR)
+        mx = tm["max_index"]
+        big = cv2.cvtColor(window_to_uint8(ct.volume[mx], level=level, width=width), cv2.COLOR_GRAY2BGR)
+        cs_big, _ = cv2.findContours(mask_on_slice(rtstruct, roi_name, ct, mx).astype("uint8"), cv2.RETR_EXTERNAL,
+                                     cv2.CHAIN_APPROX_NONE)
+        cv2.drawContours(big, cs_big, -1, (0, 255, 0), 1)
+        tumor_record = {"slice": mx, "image": big, "features": tumor_features(tm),
+                        "params": {"roi_name": roi_name, "rtstruct": rt_doc["description"],
+                                   "method": "RTSTRUCT 정답 윤곽 마스크 면적 × 슬라이스 간격"}}
+
         here_mm2 = here.sum() * ct.pixel_spacing[0] * ct.pixel_spacing[1]
         a, b = st.columns(2)
         with a:
@@ -602,23 +626,35 @@ if roi_record:
                          "roi_area_mm2": round(roi_record["area_mm2"], 1)})
 window_rec = {"level": int(level), "width": int(width)}
 
-# 무엇을 저장할지: 영상처리 알고리즘 결과(4번) 또는 AI 분할 결과(8번)
-target = "algo"
+# 무엇을 저장할지: 영상처리 결과(4번) / AI 분할(8번) / AI 분류(7번) / 종양 부피(9번) 중 지금 화면에 있는 것
+targets = {"algo": f"영상처리 결과 ({ALGORITHMS[name]['label']})"}
 if ai_record is not None:
-    target = st.radio("저장할 결과", ["algo", "ai"], horizontal=True, key="hist_target",
-                      format_func=lambda t: {"algo": f"영상처리 결과 ({ALGORITHMS[name]['label']})",
-                                             "ai": f"AI 분할 결과 ({ai_record['params']['input']} · "
-                                                   f"{ai_record['features']['verdict']})"}[t])
+    targets["ai"] = f"AI 분할 ({ai_record['params']['input']} · {ai_record['features']['verdict']})"
+if cls_record is not None:
+    targets["cls"] = f"AI 종양 장 찾기 (최고 확률 {cls_record['features']['top_slice']}번)"
+if tumor_record is not None:
+    targets["tumor"] = f"종양 부피 ({tumor_record['features']['volume_ml']:.1f} mL)"
+target = "algo"
+if len(targets) > 1:
+    target = st.radio("저장할 결과", list(targets), horizontal=True, key="hist_target", format_func=targets.get)
+save_slice, save_window, save_roi = idx, window_rec, roi
 if target == "ai":
     save_alg, save_params, save_feats = AI_ALGORITHM, ai_record["params"], ai_record["features"]
     save_img, save_roi_applied = ai_record["image"], True
+elif target == "cls":   # 장 번호 = 최고 확률 장, 창 = 분류 입력에 쓰는 고정 창
+    save_alg, save_params, save_feats = AI_CLS_ALGORITHM, cls_record["params"], cls_record["features"]
+    save_img, save_roi_applied, save_roi = cls_record["image"], False, None
+    save_slice, save_window = cls_record["slice"], {"level": CLS_WINDOW[0], "width": CLS_WINDOW[1]}
+elif target == "tumor":  # 장 번호 = 가장 큰 단면 장
+    save_alg, save_params, save_feats = TUMOR_ALGORITHM, tumor_record["params"], tumor_record["features"]
+    save_img, save_roi_applied, save_roi, save_slice = tumor_record["image"], False, None, tumor_record["slice"]
 else:
     save_alg, save_params, save_feats = name, params, features_rec
     save_img, save_roi_applied = result, otsu_roi is not None
 
 # 같은 결과(설정이 같으면)는 같은 요청 ID → 연속 클릭해도 한 번만 저장
-setting_key = repr((series["series_uid"], idx, save_alg, sorted(save_params.items()), window_rec, roi,
-                    save_roi_applied))
+setting_key = repr((series["series_uid"], save_slice, save_alg, sorted(save_params.items()), save_window, save_roi,
+                    save_roi_applied, sorted((save_feats or {}).items())))
 if st.session_state.get("hist_setting") != setting_key:
     st.session_state["hist_setting"] = setting_key
     st.session_state["hist_request_id"] = new_request_id()
@@ -646,8 +682,8 @@ can_save, reason = check_can_save_history(case, user)
 if st.button("💾 처리 이력 저장", disabled=not can_save, type="primary"):
     ok, msg, hid = save_history(
         FirestoreHistoryStore(db), STORAGE, user, case,
-        image_id=image["id"] if image else None, slice_index=idx, algorithm=save_alg, params=save_params,
-        window=window_rec, roi=roi, features=save_feats, result_image=save_img,
+        image_id=image["id"] if image else None, slice_index=save_slice, algorithm=save_alg, params=save_params,
+        window=save_window, roi=save_roi, features=save_feats, result_image=save_img,
         history_id=request_id, roi_applied=save_roi_applied,
     )
     (st.success if ok else st.warning)(msg)
@@ -656,10 +692,22 @@ if not can_save:
 
 with st.expander("저장될 값 미리보기"):
     st.json({"history_id": request_id, "case_id": case["case_id"], "image_id": image["id"] if image else None,
-             "slice_index": idx, "algorithm": save_alg,
-             "algorithm_version": MODEL_VERSION if save_alg == AI_ALGORITHM else ALGO_VERSION, "params": save_params,
-             "window": window_rec, "roi": dict(zip(("x", "y", "w", "h"), roi)) if roi else None,
+             "slice_index": save_slice, "algorithm": save_alg,
+             "algorithm_version": RECORD_VERSIONS.get(save_alg, ALGO_VERSION), "params": save_params,
+             "window": save_window, "roi": dict(zip(("x", "y", "w", "h"), save_roi)) if save_roi else None,
              "roi_applied": save_roi_applied, "features": save_feats})
+
+def result_text(h) -> str:
+    f = h.get("features") or {}
+    if is_ai(h):
+        return f"{f.get('verdict', '-')} · Dice {f.get('dice', '-')}"
+    if h.get("algorithm") == AI_CLS_ALGORITHM:
+        hit = {True: " · 적중", False: " · 빗나감"}.get(f.get("hit"), "")
+        return f"최고 확률 {f.get('top_slice')}번 p={f.get('top_prob')}{hit}"
+    if h.get("algorithm") == TUMOR_ALGORITHM:
+        return f"{f.get('volume_ml')} mL · {f.get('num_slices')}장"
+    return "-"
+
 
 histories = list_histories(FirestoreHistoryStore(db), case["case_id"])
 st.caption(f"{case['case_id']}의 처리 이력 {len(histories)}건 (최근 순)")
@@ -667,9 +715,9 @@ if histories:
     st.dataframe(pd.DataFrame([{
         "시각": h.get("executed_at", "")[:16], "알고리즘": h.get("algorithm"), "버전": h.get("algorithm_version"),
         "슬라이스": None if h.get("slice_index") is None else h["slice_index"] + 1,
-        "파라미터": (f"{h['params'].get('input')} 입력" if is_ai(h) else str(h.get("params") or {})),
-        "결과": (f"{(h.get('features') or {}).get('verdict', '-')} · Dice {(h.get('features') or {}).get('dice', '-')}"
-                 if is_ai(h) else "-"),
+        "파라미터": (f"{h['params'].get('input')} 입력" if is_ai(h) or h.get("algorithm") == AI_CLS_ALGORITHM
+                     else str(h.get("params") or {})),
+        "결과": result_text(h),
         "ROI": str(h.get("roi") or "-"), "이력 ID": h["id"],
     } for h in histories]), hide_index=True)
 
@@ -679,7 +727,18 @@ if histories:
         if pick.get("slice_index") is None or not same_series:
             st.warning("지금 열린 CT 시리즈와 다른 영상의 이력입니다. 같은 시리즈를 열고 다시 시도해 주세요.")
         else:
-            if is_ai(pick):   # AI: 저장된 장·창·입력·박스로 다시 추론해서 픽셀 수와 Dice 비교
+            if is_record_only(pick):   # 분류·종양 부피: 7번·9번에서 지금 다시 계산한 값과 비교
+                now_rec = cls_record if pick["algorithm"] == AI_CLS_ALGORITHM else tumor_record
+                keys = ("top_slice", "top_prob") if pick["algorithm"] == AI_CLS_ALGORITHM else ("volume_ml", "num_slices")
+                if now_rec is None:
+                    st.info("7번(분류) 또는 9번(종양 부피) 칸을 켜서 지금 값을 계산한 뒤 다시 눌러 주세요.")
+                else:
+                    saved_f, now_f = pick.get("features") or {}, now_rec["features"]
+                    same = all(saved_f.get(k) == now_f.get(k) for k in keys)
+                    (st.success if same else st.error)(
+                        ("저장된 값과 같습니다 (재현 성공): " if same else "저장된 값과 다릅니다: ")
+                        + ", ".join(f"{k} {saved_f.get(k)} → {now_f.get(k)}" for k in keys))
+            elif is_ai(pick):   # AI: 저장된 장·창·입력·박스로 다시 추론해서 픽셀 수와 Dice 비교
                 r_, w_ = pick.get("roi") or {}, pick.get("window") or {"level": 40, "width": 400}
                 box = tuple(r_[k] for k in ("x", "y", "w", "h"))
                 try:
