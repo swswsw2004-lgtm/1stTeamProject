@@ -246,7 +246,8 @@ def test_build_report_draft(store):
     assert "케이스: C1 (환자 STS_001)" in text
     assert "현재 상태: 검토 중" in text
     assert text.index("clahe") < text.index("otsu")
-    assert "ROI mean 41.2, std 10.9" in text
+    assert "mean" not in text and "std" not in text
+    assert "clip_limit 2.0" in text
     assert "접수 → 배정" in text
     assert "완료 → 재검토 (사유: 수치 재확인)" in text
     assert text.rstrip().endswith("[소견]")
@@ -255,7 +256,7 @@ def test_build_report_draft(store):
 def test_build_report_draft_empty():
     case = {"case_id": "C9", "status": RECEIVED}
     text = mm.build_report_draft(case, [], [])
-    assert text.count("- 없음") == 2
+    assert text.count("- 없음") == 3
     assert "환자 -" in text
 
 
@@ -294,3 +295,51 @@ def test_report_draft_missing_values():
     assert "None" not in text
     assert "환자 -" in text and "검사: - / -" in text
     assert "- - otsu" in text
+
+
+AI_HISTORY = {
+    "algorithm": "ai_seg", "algorithm_version": "mobilesam-onnx-1.0", "slice_index": 28,
+    "executed_at": "2026-12-03T03:05:00+00:00",
+    "params": {"model": "MobileSAM (ONNX)", "input": "CT+PET", "prompt": "box",
+               "source": "https://github.com/ChaoningZhang/MobileSAM"},
+    "roi": {"x": 200, "y": 180, "w": 60, "h": 60},
+    "features": {"ai_area_mm2": 1234.5, "ai_px": 1290, "model_score": 0.91, "dice": 0.8231,
+                 "sensitivity": 0.9, "precision": 0.76, "box_dice": 0.612, "dice_gain": 0.211,
+                 "truth_area_mm2": 1100.0, "verdict": "잘된 사례"},
+}
+
+
+def test_report_draft_ai_section():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    otsu = {"algorithm": "otsu", "slice_index": 28, "executed_at": "2026-12-03T03:00:00+00:00",
+            "params": {"invert": True},
+            "features": {"threshold": 82.0, "area_px": 1300, "mean": 41.2, "std": 10.9, "area_mm2": 1240.4},
+            "roi": {"x": 200, "y": 180, "w": 60, "h": 60, "hu_mean": 41.234}}
+    text = mm.build_report_draft(case, [AI_HISTORY, otsu], [])
+    process = text.split("[처리 이력]")[1].split("[AI 분할 결과]")[0]
+    ai = text.split("[AI 분할 결과]")[1].split("[상태 변경]")[0]
+
+    assert "otsu · 슬라이스 29 · invert True · 임계값 82 · 면적 1,240 mm² · ROI 평균 41.2 HU" in process
+    assert "ai_seg" not in process
+    assert "모델: MobileSAM (ONNX) (mobilesam-onnx-1.0) · 출처 https://github.com/ChaoningZhang/MobileSAM" in ai
+    assert ("- 2026-12-03 12:05 · 슬라이스 29 · 입력 CT+PET · AI 면적 1,234 mm² · "
+            "Dice 0.823 (박스 전체 0.612) · 잘된 사례") in ai
+    assert "정답(RTSTRUCT)" in ai
+
+
+def test_report_draft_ai_without_truth():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    h = dict(AI_HISTORY, features={"ai_area_mm2": 50.0, "ai_px": 52, "model_score": 0.4,
+                                   "verdict": "정답 없음"})
+    text = mm.build_report_draft(case, [h], [])
+    assert "AI 면적 50 mm² · 정답 없음" in text
+    assert "Dice 0" not in text
+
+
+def test_report_draft_model_listed_once():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    second = dict(AI_HISTORY, executed_at="2026-12-03T04:00:00+00:00",
+                  params=dict(AI_HISTORY["params"], input="PET"))
+    text = mm.build_report_draft(case, [AI_HISTORY, second], [])
+    assert text.count("모델: MobileSAM (ONNX)") == 1
+    assert text.index("입력 CT+PET") < text.index("입력 PET ·")
