@@ -79,3 +79,16 @@ def ai_by_input(histories):
             "평균 Dice": mean(dices(items)),
         })
     return sorted(rows, key=lambda r: (-r["실행"], r["입력"]))
+
+
+def cls_summary(histories):
+    hits = [features_of(h).get("hit") for h in histories]
+    aucs = [features_of(h).get("auc") for h in histories]
+    return {
+        "실행": len(histories),
+        "케이스": len({h.get("case_id") for h in histories}),
+        "맞음": hits.count(True),
+        "아님": hits.count(False),
+        "정답 없음": sum(hit is None for hit in hits),
+        "평균 AUC": mean([a for a in aucs if isinstance(a, (int, float))]),
+    }

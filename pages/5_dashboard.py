@@ -5,8 +5,9 @@ import streamlit as st
 
 from core import workflow as wf
 from core.auth import require_login
-from core.dashboard import ai_by_input, ai_summary, needs_attention, reviewer_summary, status_counts
+from core.dashboard import ai_by_input, ai_summary, cls_summary, needs_attention, reviewer_summary, status_counts
 from core.firebase import get_db
+from core.history import AI_CLS_ALGORITHM
 from core.review_store import FirestoreReviewStore
 
 KST = timezone(timedelta(hours=9))
@@ -75,3 +76,15 @@ else:
     st.caption("평균 Dice는 정답(RTSTRUCT)과 비교한 기록만으로 계산합니다. 1에 가까울수록 정답과 잘 겹칩니다.")
     st.dataframe(pd.DataFrame([r | {"평균 Dice": dice_text(r["평균 Dice"])} for r in ai_by_input(ai)]),
                  hide_index=True, width="stretch")
+
+st.subheader("AI 종양 장 찾기")
+cls = store.list_ai_histories(AI_CLS_ALGORITHM)
+if not cls:
+    st.write("저장된 AI 종양 장 찾기 결과가 없습니다.")
+else:
+    summary = cls_summary(cls)
+    summary["평균 AUC"] = dice_text(summary["평균 AUC"])
+    for col, (label, value) in zip(st.columns(len(summary)), summary.items()):
+        col.metric(label, value)
+    st.caption("맞음 = 확률이 가장 높은 슬라이스가 실제로 종양이 있는 슬라이스인 경우입니다. "
+               "AUC는 1에 가까울수록 종양 장과 아닌 장을 잘 구분합니다.")

@@ -5,7 +5,7 @@ from streamlit.testing.v1 import AppTest
 
 from core import firebase, review_store
 from core.auth import User
-from core.dashboard import ai_by_input, ai_summary, needs_attention, reviewer_summary, status_counts
+from core.dashboard import ai_by_input, ai_summary, cls_summary, needs_attention, reviewer_summary, status_counts
 from core.workflow import (
     ADMIN, REGISTRAR, REVIEWER,
     RECEIVED, ASSIGNED, IN_REVIEW, COMPLETED, RE_REVIEW,
@@ -103,8 +103,8 @@ class FakeStore:
     def list_recent_logs(self, limit=10):
         return sorted(self.logs, key=lambda log: log["at"], reverse=True)[:limit]
 
-    def list_ai_histories(self):
-        return [dict(h) for h in self.ai]
+    def list_ai_histories(self, algorithm="ai_seg"):
+        return [dict(h) for h in self.ai if h.get("algorithm") == algorithm]
 
 
 LOGS = [
@@ -252,3 +252,41 @@ def test_page_without_ai(fake):
     at = open_page(ADMIN_USER)
     assert "저장된 AI 분할 결과가 없습니다" in all_text(at)
     assert "실행" not in {m.label for m in at.metric}
+
+
+def cls(case_id, hit=None, auc=None):
+    features = {"top_slice": 31, "top_prob": 0.9, "n_slices": 91, "threshold": 0.4, "n_above": 10}
+    if hit is not None:
+        features.update({"hit": hit, "auc": auc})
+    return {"case_id": case_id, "algorithm": "ai_cls", "features": features}
+
+
+CLS = [cls("C3", True, 0.95), cls("C3", False, 0.81), cls("C5", True, 0.9), cls("C6"), cls("C6")]
+
+
+def test_cls_summary():
+    assert cls_summary(CLS) == {"실행": 5, "케이스": 3, "맞음": 2, "아님": 1, "정답 없음": 2, "평균 AUC": 0.887}
+
+
+def test_cls_summary_empty():
+    assert cls_summary([]) == {"실행": 0, "케이스": 0, "맞음": 0, "아님": 0, "정답 없음": 0, "평균 AUC": None}
+
+
+def test_page_shows_cls_stats(fake):
+    fake(ai=AI + CLS)
+    at = open_page(ADMIN_USER)
+    assert not at.exception
+    assert "AI 종양 장 찾기" in all_text(at)
+    labels = [m.label for m in at.metric]
+    values = [m.value for m in at.metric]
+    start = labels.index("맞음") - 2
+    assert labels[start:] == ["실행", "케이스", "맞음", "아님", "정답 없음", "평균 AUC"]
+    assert values[start:] == ["5", "3", "2", "1", "2", "0.887"]
+    assert list(at.dataframe[2].value["입력"]) == ["CT+PET", "CT"]
+
+
+def test_page_without_cls(fake):
+    fake(ai=AI)
+    at = open_page(ADMIN_USER)
+    assert "저장된 AI 종양 장 찾기 결과가 없습니다" in all_text(at)
+    assert "맞음" not in {m.label for m in at.metric}
