@@ -107,3 +107,15 @@ def overlap(pred: np.ndarray, truth: np.ndarray) -> dict:
         "sensitivity": round(tp / truth.sum(), 3) if truth.sum() else 0.0,
         "precision": round(tp / pred.sum(), 3) if pred.sum() else 0.0,
     }
+
+
+TUMOR_VERSION = "1.0.0"   # 부피 계산 방법이 바뀌면 올린다 (처리 이력 tumor_volume에 저장)
+
+
+def tumor_features(tm: dict) -> dict:
+    """tumor_metrics 결과 중 처리 이력(tumor_volume)에 남길 값. 장 번호는 화면과 같은 1부터."""
+    return {"volume_ml": round(float(tm["volume_ml"]), 2), "num_slices": int(tm["num_slices"]),
+            "max_area_mm2": round(float(tm["max_area_mm2"]), 1), "max_slice": int(tm["max_index"]) + 1,
+            "slice_spacing_mm": round(float(tm["slice_spacing_mm"]), 3),
+            "mean_pet": None if tm.get("mean_value") is None else round(float(tm["mean_value"]), 1),
+            "pet_unit": tm.get("value_unit") or None}

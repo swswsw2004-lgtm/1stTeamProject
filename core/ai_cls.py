@@ -28,6 +28,8 @@ PET_TOP_PERCENTILE = 99.5                        # 환자 전체 몸 안쪽 PET 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)   # ImageNet 사전학습 모델의 정규화 값
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 CLS_MODEL_NAME = "MobileNetV3-Small (전이학습, ONNX)"
+CLS_MODEL_VERSION = "mobilenetv3s-cls-1.0"          # 모델을 다시 학습하거나 전처리가 바뀌면 올린다 (처리 이력에 저장)
+CLS_MODEL_SOURCE = "torchvision MobileNetV3-Small (ImageNet 사전학습) → TCIA STS 34명 전이학습"
 CLS_ONNX = "weights/cls_mobilenetv3.onnx"
 
 
@@ -179,6 +181,53 @@ def best_threshold(y: np.ndarray, p: np.ndarray) -> float:
 def top1_hit(y: np.ndarray, p: np.ndarray) -> bool:
     """환자 한 명에서 '확률이 가장 높은 장'이 실제로 종양이 있는 장인가 (웹의 '최고 확률 장으로 이동' 기능 평가)."""
     return bool(np.asarray(y)[int(np.argmax(p))])
+
+
+# ---------------------------------------------------------------
+# 처리 이력(ai_cls)에 남길 값과 그림
+# ---------------------------------------------------------------
+def cls_features(probs: np.ndarray, threshold: float, truth: np.ndarray | None = None) -> dict:
+    """처리 이력 features. 장 번호는 화면과 같은 1부터 (top_slice). 정답이 있으면 적중 여부와 지표도."""
+    p = np.asarray(probs, dtype=np.float64)
+    top = int(np.argmax(p))
+    out = {"top_slice": top + 1, "top_prob": round(float(p[top]), 4), "n_slices": int(len(p)),
+           "threshold": round(float(threshold), 4), "n_above": int((p >= threshold).sum())}
+    if truth is not None and np.asarray(truth).any():
+        y = np.asarray(truth).astype(bool)
+        c = confusion(y, p, threshold)
+        out.update({"truth_slices": int(y.sum()), "hit": bool(y[top]), "auc": round(auc_score(y, p), 4),
+                    "sensitivity": c["sensitivity"], "specificity": c["specificity"]})
+    return out
+
+
+def cls_curve_image(probs: np.ndarray, threshold: float, truth: np.ndarray | None = None,
+                    current: int | None = None, w: int = 900, h: int = 240) -> np.ndarray:
+    """장별 확률 그래프 그림 (처리 이력 결과 PNG, BGR). 회색 = 정답 종양 장, 파랑 = 확률, 빨강 = 기준값, 초록 = 최고 확률 장."""
+    img = np.full((h, w, 3), 255, np.uint8)
+    p = np.asarray(probs, dtype=np.float64)
+    n = len(p)
+    left, right, top_m, bottom = 40, 10, 10, 25
+    xs = (np.arange(n) / max(n - 1, 1) * (w - left - right) + left).astype(int)
+    ys = (h - bottom - p * (h - top_m - bottom)).astype(int)
+    if truth is not None:
+        for k in np.where(np.asarray(truth).astype(bool))[0]:
+            cv2.line(img, (xs[k], top_m), (xs[k], h - bottom), (215, 215, 215), max(1, (w - 50) // max(n, 1)))
+    ty = int(h - bottom - threshold * (h - top_m - bottom))
+    cv2.line(img, (left, ty), (w - right, ty), (60, 60, 230), 1)
+    cv2.polylines(img, [np.stack([xs, ys], 1).reshape(-1, 1, 2)], False, (200, 90, 20), 2, cv2.LINE_AA)
+    best = int(np.argmax(p))
+    cv2.circle(img, (xs[best], ys[best]), 5, (40, 160, 40), -1)
+    cv2.putText(img, f"top {best + 1} p={p[best]:.3f}", (min(xs[best] + 8, w - 140), max(ys[best], 22)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (40, 120, 40), 1, cv2.LINE_AA)
+    if current is not None and 0 <= current < n:
+        cv2.line(img, (xs[current], top_m), (xs[current], h - bottom), (0, 150, 255), 1)
+    cv2.line(img, (left, h - bottom), (w - right, h - bottom), (0, 0, 0), 1)
+    for v in (0, 0.5, 1):
+        y = int(h - bottom - v * (h - top_m - bottom))
+        cv2.putText(img, f"{v:g}", (8, y + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (90, 90, 90), 1, cv2.LINE_AA)
+    cv2.putText(img, f"slice 1 ~ {n}", (w // 2 - 40, h - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (90, 90, 90), 1,
+                cv2.LINE_AA)
+    return img
 
 
 # ---------------------------------------------------------------
