@@ -24,7 +24,7 @@ def test_registrar_menu():
 
 
 def test_reviewer_menu():
-    assert titles("reviewer") == ["케이스", "뷰어 · PET/CT 융합", "영상처리 · ROI", "검토 업무"]
+    assert titles("reviewer") == ["워크리스트", "판독 뷰어", "케이스", "뷰어 · PET/CT 융합", "영상처리 · ROI", "검토 업무"]
 
 
 def test_admin_sees_everything():
@@ -54,12 +54,15 @@ def test_login_screen_before_login():
     ("registrar", "등록 담당자"), ("reviewer", "검토 담당자"), ("admin", "관리자"),
 ])
 def test_home_and_sidebar_after_login(role, label):
+    """홈: 왼쪽 메뉴 대신 역할에 맞는 큰 아이콘 타일 + 로그아웃 버튼."""
     at = AppTest.from_file(APP, default_timeout=30)
     at.session_state["user"] = User(f"u-{role}", f"{role}@test.com", f"{role}1", role)
     at.run()
     assert not at.exception
-    assert label in at.success[0].value
-    assert [b.label for b in at.sidebar.button] == ["로그아웃"]
+    assert any(label in m.value for m in at.markdown)
+    tiles = [b for b in at.button if b.key and b.key.startswith("tile_")]
+    assert len(tiles) == len(titles(role))
+    assert "로그아웃" in [b.label for b in at.button]
 
 
 def test_registrar_cannot_open_dashboard_page():
@@ -74,7 +77,7 @@ def test_logout_shows_login_without_sidebar():
     at = AppTest.from_file(APP, default_timeout=30)
     at.session_state["user"] = User("u-adm", "adm@test.com", "관리자1", "admin")
     at.run()
-    at.sidebar.button(key="logout").click().run()
+    at.button(key="logout").click().run()          # UI 시험본: 로그아웃 버튼이 홈 화면에 있음
     assert not at.exception
     assert "user" not in at.session_state
     assert len(at.text_input) == 2                     # 로그인 화면으로 돌아옴
