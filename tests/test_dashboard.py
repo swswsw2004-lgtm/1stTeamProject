@@ -5,7 +5,7 @@ from streamlit.testing.v1 import AppTest
 
 from core import firebase, review_store
 from core.auth import User
-from core.dashboard import needs_attention, reviewer_summary, status_counts
+from core.dashboard import ai_by_input, ai_summary, needs_attention, reviewer_summary, status_counts
 from core.workflow import (
     ADMIN, REGISTRAR, REVIEWER,
     RECEIVED, ASSIGNED, IN_REVIEW, COMPLETED, RE_REVIEW,
@@ -89,9 +89,10 @@ def test_needs_attention_ok_cases():
 
 
 class FakeStore:
-    def __init__(self, cases, logs):
+    def __init__(self, cases, logs, ai):
         self.cases = cases
         self.logs = logs
+        self.ai = ai
 
     def list_cases(self):
         return [dict(c) for c in self.cases]
@@ -101,6 +102,9 @@ class FakeStore:
 
     def list_recent_logs(self, limit=10):
         return sorted(self.logs, key=lambda log: log["at"], reverse=True)[:limit]
+
+    def list_ai_histories(self):
+        return [dict(h) for h in self.ai]
 
 
 LOGS = [
@@ -113,8 +117,8 @@ LOGS = [
 
 @pytest.fixture
 def fake(monkeypatch):
-    def setup(cases=CASES, logs=LOGS):
-        s = FakeStore(cases, logs)
+    def setup(cases=CASES, logs=LOGS, ai=()):
+        s = FakeStore(cases, logs, ai)
         monkeypatch.setattr(review_store, "FirestoreReviewStore", lambda db: s)
         monkeypatch.setattr(firebase, "get_db", lambda: None)
         return s
@@ -177,3 +181,74 @@ def test_page_without_data(fake):
     assert "전체 0건" in all_text(at)
     assert "기록이 없습니다" in all_text(at)
     assert "확인이 필요한" not in all_text(at)
+
+
+def ai(case_id, mode, verdict, dice=None):
+    features = {"verdict": verdict, "ai_area_mm2": 1000.0}
+    if dice is not None:
+        features["dice"] = dice
+    return {"case_id": case_id, "algorithm": "ai_seg", "params": {"input": mode}, "features": features}
+
+
+AI = [
+    ai("C3", "CT+PET", "잘된 사례", 0.857),
+    ai("C3", "CT+PET", "잘된 사례", 0.654),
+    ai("C3", "CT", "안된 사례", 0.664),
+    ai("C5", "CT+PET", "정답 없음"),
+    ai("C5", "CT", "정답 없음"),
+]
+
+
+def test_ai_summary():
+    assert ai_summary(AI) == {"실행": 5, "케이스": 2, "잘된 사례": 2, "안된 사례": 1,
+                              "정답 없음": 2, "평균 Dice": 0.725}
+
+
+def test_ai_summary_without_truth():
+    summary = ai_summary([ai("C1", "CT", "정답 없음")])
+    assert summary["정답 없음"] == 1 and summary["평균 Dice"] is None
+
+
+def test_ai_summary_empty():
+    assert ai_summary([]) == {"실행": 0, "케이스": 0, "잘된 사례": 0, "안된 사례": 0,
+                              "정답 없음": 0, "평균 Dice": None}
+
+
+def test_ai_by_input():
+    assert ai_by_input(AI) == [
+        {"입력": "CT+PET", "실행": 3, "정답 비교": 2, "잘된 사례": 2, "평균 Dice": 0.756},
+        {"입력": "CT", "실행": 2, "정답 비교": 1, "잘된 사례": 0, "평균 Dice": 0.664},
+    ]
+
+
+def test_ai_by_input_missing_values():
+    rows = ai_by_input([{"case_id": "C1", "algorithm": "ai_seg"}])
+    assert rows == [{"입력": "-", "실행": 1, "정답 비교": 0, "잘된 사례": 0, "평균 Dice": None}]
+
+
+def test_page_shows_ai_stats(fake):
+    fake(ai=AI)
+    at = open_page(ADMIN_USER)
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["실행"] == "5" and metrics["케이스"] == "2"
+    assert metrics["잘된 사례"] == "2" and metrics["안된 사례"] == "1" and metrics["정답 없음"] == "2"
+    assert metrics["평균 Dice"] == "0.725"
+    table = at.dataframe[2].value
+    assert list(table["입력"]) == ["CT+PET", "CT"]
+    assert list(table["평균 Dice"]) == ["0.756", "0.664"]
+
+
+def test_page_ai_without_truth_shows_dash(fake):
+    fake(ai=[ai("C1", "PET", "정답 없음")])
+    at = open_page(ADMIN_USER)
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["평균 Dice"] == "-"
+    assert list(at.dataframe[2].value["평균 Dice"]) == ["-"]
+
+
+def test_page_without_ai(fake):
+    fake()
+    at = open_page(ADMIN_USER)
+    assert "저장된 AI 분할 결과가 없습니다" in all_text(at)
+    assert "실행" not in {m.label for m in at.metric}
