@@ -311,10 +311,7 @@ class _FakeCls:
 
 
 def test_cls_section_finds_top_slice(ct_pet_tumor, monkeypatch):
-    import streamlit as st
     import core.ai_cls
-    st.cache_resource.clear()
-    st.cache_data.clear()
     monkeypatch.setattr(core.ai_cls, "ClsOnnx", _FakeCls)
     at = open_page(ct_pet_tumor)
     at.toggle(key="cls_on").set_value(True).run()
@@ -327,10 +324,9 @@ def test_cls_section_finds_top_slice(ct_pet_tumor, monkeypatch):
 
 
 def test_cls_section_without_model(ct_pet_tumor, monkeypatch, tmp_path):
-    import streamlit as st
-    st.cache_resource.clear()                          # 앞 테스트의 가짜 모델·결과가 캐시에 남지 않게
-    st.cache_data.clear()
-    monkeypatch.chdir(tmp_path)                        # weights/ 없는 곳
+    # st.cache_resource.clear()는 쓰지 않는다: Firebase 연결(get_db)까지 지워져, 진짜 secrets.toml이 있는 PC에서
+    # 다음 테스트가 Firebase에 다시 연결하느라 멈춘다. 대신 분류 모델 캐시가 '파일 위치'로 구분되게 했다.
+    monkeypatch.chdir(tmp_path)                        # weights/ 없는 곳 → 다른 위치 → 캐시가 새로 만들어짐
     at = open_page(ct_pet_tumor)
     at.toggle(key="cls_on").set_value(True).run()
     assert not at.exception
@@ -341,3 +337,26 @@ def test_cls_section_without_pet(ct_with_tumor):
     at = open_page(ct_with_tumor)
     at.toggle(key="cls_on").set_value(True).run()
     assert any("PET이 없어" in i.value for i in at.info)
+
+
+def test_cls_and_tumor_saved_to_history(ct_pet_tumor, fake_db, monkeypatch):
+    """7번 분류 결과(ai_cls)와 9번 종양 부피(tumor_volume)를 처리 이력으로 저장 (역할4 리포트·대시보드용)."""
+    import core.ai_cls
+    monkeypatch.setattr(core.ai_cls, "ClsOnnx", _FakeCls)
+    _set_case(fake_db, ct_pet_tumor)
+    at = open_page(ct_pet_tumor)
+    at.toggle(key="cls_on").set_value(True).run()
+    opts = at.radio(key="hist_target").options
+    assert any("AI 종양 장 찾기" in o for o in opts) and any("종양 부피" in o for o in opts)
+
+    at.radio(key="hist_target").set_value("cls").run()
+    [b for b in at.button if "처리 이력 저장" in b.label][0].click().run()
+    at.radio(key="hist_target").set_value("tumor").run()
+    [b for b in at.button if "처리 이력 저장" in b.label][0].click().run()
+
+    docs = {d["algorithm"]: d for d in _FakeHistoryStore.docs.values()}
+    cls, tum = docs["ai_cls"], docs["tumor_volume"]
+    assert cls["features"]["top_slice"] == 3 and cls["features"]["hit"] is True and cls["slice_index"] == 2
+    assert cls["params"]["version"] and cls["window"] == {"level": 40, "width": 400}
+    assert tum["features"]["num_slices"] == 3 and tum["features"]["volume_ml"] > 0
+    assert tum["slice_index"] == tum["features"]["max_slice"] - 1
