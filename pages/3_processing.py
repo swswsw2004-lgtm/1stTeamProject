@@ -5,6 +5,7 @@
 
 흐름: 로그인 확인 → 데이터 폴더에서 CT 시리즈 고르기 → 슬라이스·창(window) 고르기
       → 알고리즘·파라미터 고르기 (Otsu는 ROI도) → 원본/결과 나란히 보기
+      → AI 종양 장 찾기(분류: 장마다 종양 확률 → 최고 확률 장으로 이동)
       → AI 종양 분할(박스 → MobileSAM, 입력 CT / PET / CT+PET)
       → 정답(RTSTRUCT) 종양 면적·부피 — AI 분할 결과를 평가하는 기준
       → 케이스를 골라 처리 이력 저장 → 이력 목록 · 저장된 설정으로 다시 실행(재현 확인)
@@ -15,11 +16,15 @@
 - 역할3 core.cache                    : CT 볼륨 공유 캐시 load_volume_cached (뷰어와 같이 씀, 최대 2개)
 - 역할3 core.processing               : window_to_uint8, run_algorithm, ALGORITHMS(파라미터 범위)
 - 역할3 core.roi                      : ROI 통계(평균·표준편차·분산·면적 mm²)와 히스토그램
+- 역할3 core.ai_cls                   : AI 종양 장 찾기 (MobileNetV3-Small 분류 ONNX, 전처리 공통)
 - 역할3 core.ai_seg                   : AI 종양 분할 (MobileSAM ONNX, 박스 프롬프트)
 - 역할3 core.tumor                    : 종양 마스크·면적·부피, PET 평균 (AI 결과 평가 기준)
 - 역할3 core.history                  : 처리 이력 저장(권한·중복 확인)·조회·재현
 - 역할1·2 core.cases / core.images     : 환자 ID로 케이스 찾기, 시리즈 UID로 image_id 찾기
 """
+import json
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pandas as pd
@@ -29,6 +34,8 @@ import streamlit as st
 from core.auth import require_role
 from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, MODEL_VERSION, AiSegError, SamOnnx, ai_features, make_input,
                          pet_to_uint8)
+from core.ai_cls import (CLS_MODEL_NAME, AiClsError, ClsOnnx, auc_score, cls_input, confusion, pet_volume_u8,
+                         slice_labels, tumor_roi_name)
 from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
 from core.processing import ALGO_VERSION, ALGORITHMS, ProcessingError, run_algorithm, window_to_uint8
@@ -102,6 +109,35 @@ def get_sam():
 def ai_embedding(series_uid, index, mode, level, width, _image):
     """같은 장·같은 입력이면 무거운 인코더를 다시 돌리지 않는다. 박스만 바꾸면 빠르게 다시 분할된다."""
     return get_sam().embed(_image)
+
+
+@st.cache_resource(show_spinner="분류 AI 모델을 불러오는 중입니다...")
+def get_cls():
+    """분류 모델(ONNX)도 앱 전체에서 한 번만 불러온다."""
+    return ClsOnnx()
+
+
+def load_cls_info() -> dict:
+    """학습 때 저장한 정보(검증 지표, 기준값, 학습 환자). 없으면 빈 dict (기준값 0.5)."""
+    try:
+        return json.loads(Path("weights/cls_mobilenetv3.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+@st.cache_data(max_entries=4, show_spinner="AI가 CT 전체 장을 훑는 중입니다 (처음 한 번 수 초)...")
+def cls_scan(ct_uid, pt_uid, _ct, _pt):
+    """환자 한 명의 모든 장에 대해 '종양이 있을 확률'. 같은 CT·PET 조합이면 다시 계산하지 않는다."""
+    pet8 = pet_volume_u8(_ct, _pt)
+    batch = np.stack([cls_input(_ct.volume[k], pet8[k]) for k in range(_ct.volume.shape[0])])
+    return get_cls().predict(batch)
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def cls_truth(ct_uid, rt_file, _ct, _rt):
+    """정답 종양 장 (그래프 회색 막대, AUC 계산용). 종양 윤곽이 없으면 None."""
+    roi = tumor_roi_name(roi_names(_rt))
+    return slice_labels(_rt, _ct, roi) if roi else None
 
 
 @st.cache_data(show_spinner="종양 면적·부피를 계산하는 중입니다 (슬라이스 전체를 훑어요)...")
@@ -197,7 +233,14 @@ except DicomLoadError as e:
 
 with st.sidebar:
     n_slices = ct.volume.shape[0]
-    idx = int_slider(st, "슬라이스", 1, n_slices, value=n_slices // 2 + 1) - 1
+    # 7번 '최고 확률 장으로 이동'이 슬라이스를 바꿀 수 있게 key로 관리 (시리즈가 바뀌면 가운데 장부터)
+    if st.session_state.get("slice_series") != series["series_uid"]:
+        st.session_state["slice_series"] = series["series_uid"]
+        st.session_state["slice_idx"] = n_slices // 2 + 1
+    if "slice_jump" in st.session_state:
+        st.session_state["slice_idx"] = st.session_state.pop("slice_jump")
+    st.session_state["slice_idx"] = min(max(int(st.session_state.get("slice_idx", 1)), 1), n_slices)
+    idx = int_slider(st, "슬라이스", 1, n_slices, key="slice_idx") - 1
     z = float(ct.z_positions[idx])
     st.caption(f"z = {z:.1f} mm · 픽셀 {ct.pixel_spacing[0]:.2f} × {ct.pixel_spacing[1]:.2f} mm")
 
@@ -339,15 +382,78 @@ if roi is not None:
         roi_record["hu_std"] = round(hu_stats["std"], 2)
 
 # ---------------------------------------------------------------
-# 7. AI 종양 분할 (core/ai_seg.py, MobileSAM ONNX)
+# 7. AI 종양 장 찾기 (core/ai_cls.py, MobileNetV3-Small 분류) — AI task ①
 # ---------------------------------------------------------------
-st.subheader("7. AI 종양 분할")
-st.caption(f"모델: {MODEL_NAME} — 박스 안의 대상을 분할하는 사전학습 모델 "
-           "(github.com/ChaoningZhang/MobileSAM). 위 2번 ROI가 AI에게 주는 박스입니다. 교육용 결과이며 진단에 쓰지 않습니다.")
 others = scan_tumor_series(root, patient)
 pt_list = [d for d in others if d["modality"] == "PT"]
 rt_list = [d for d in others if d["modality"] == "RTSTRUCT"]
 ref_rt_doc = next((d for d in rt_list if d["description"] == "RTstruct_CT"), rt_list[0] if rt_list else None)
+
+st.subheader("7. AI 종양 장 찾기 (분류)")
+cls_info = load_cls_info()
+cls_val = cls_info.get("val_metrics") or {}
+st.caption(f"모델: {CLS_MODEL_NAME} — ImageNet 사전학습 모델을 STS 환자 {len(cls_info.get('train_patients', [])) or '?'}명으로 "
+           f"전이학습. 입력 [CT, PET, CT]. 검증 AUC {cls_val.get('auc', '-')}. "
+           "CT 전체 장을 훑어 장마다 '종양이 있을 확률'을 매깁니다. 확률이 높은 장에서 아래 8번 분할 AI로 경계를 그립니다.")
+cls_on = st.toggle("AI 종양 장 찾기 켜기", value=False, key="cls_on",
+                   help="처음 한 번은 PET을 CT에 맞추느라 수 초 걸립니다. 같은 환자는 다시 계산하지 않습니다.")
+if cls_on:
+    if not pt_list:
+        st.info("이 환자는 PET이 없어 분류 AI를 쓸 수 없습니다 (입력이 CT+PET).")
+    else:
+        try:
+            probs = cls_scan(series["series_uid"], pt_list[0]["series_uid"], ct,
+                             load_volume_cached(pt_list[0]["files"]))
+        except (AiClsError, FusionError) as e:
+            st.info(str(e))
+        else:
+            thr = float(cls_info.get("threshold", 0.5))
+            truth_y = None
+            if ref_rt_doc is not None:
+                try:
+                    truth_y = cls_truth(series["series_uid"], ref_rt_doc["files"][0], ct,
+                                        load_rtstruct_cached(ref_rt_doc["files"][0]))
+                except Exception:
+                    truth_y = None
+            best = int(np.argmax(probs))
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("지금 장 종양 확률", f"{probs[idx]:.3f}", "종양 있음" if probs[idx] >= thr else "없음",
+                      delta_color="off")
+            c2.metric("최고 확률 장", f"{best + 1}번", f"확률 {probs[best]:.3f}", delta_color="off")
+            c3.metric("기준값 넘는 장", f"{int((probs >= thr).sum())}장", f"기준값 {thr:.3f}", delta_color="off",
+                      help="검증 환자에서 민감도+특이도가 가장 큰 값으로 정한 기준값")
+            if truth_y is not None and truth_y.any():
+                cm = confusion(truth_y, probs, thr)
+                c4.metric("정답과 비교 (AUC)", f"{auc_score(truth_y, probs):.3f}",
+                          f"민감도 {cm['sensitivity']} · 특이도 {cm['specificity']}", delta_color="off")
+            if st.button("🎯 최고 확률 장으로 이동", key="cls_jump"):
+                st.session_state["slice_jump"] = best + 1
+                st.rerun()
+
+            fig = go.Figure()
+            xs = np.arange(1, len(probs) + 1)
+            if truth_y is not None and truth_y.any():
+                fig.add_trace(go.Bar(x=xs, y=truth_y.astype(float), marker_color="rgba(150,150,150,0.35)",
+                                     name="정답 종양 장 (RTstruct_CT)", hoverinfo="skip"))
+            fig.add_trace(go.Scatter(x=xs, y=probs, mode="lines", name="AI 종양 확률", line=dict(width=2)))
+            fig.add_hline(y=thr, line_dash="dash", line_color="red", annotation_text=f"기준값 {thr:.3f}")
+            fig.add_vline(x=idx + 1, line_color="orange", annotation_text="지금 장")
+            fig.update_layout(height=260, margin=dict(l=10, r=10, t=10, b=10), bargap=0,
+                              xaxis_title="슬라이스 번호", yaxis=dict(title="확률", range=[0, 1.02]),
+                              legend=dict(orientation="h", y=1.15))
+            st.plotly_chart(fig, width="stretch", key="cls_chart")
+            if truth_y is not None and truth_y.any():
+                hit = bool(truth_y[best])
+                (st.success if hit else st.warning)(
+                    f"최고 확률 장({best + 1}번)은 정답 종양 장{'입니다 (적중)' if hit else '이 아닙니다 (빗나감)'}. "
+                    "회색 막대 = 정답 종양 장, 파란 선 = AI 확률")
+
+# ---------------------------------------------------------------
+# 8. AI 종양 분할 (core/ai_seg.py, MobileSAM ONNX) — AI task ②
+# ---------------------------------------------------------------
+st.subheader("8. AI 종양 분할")
+st.caption(f"모델: {MODEL_NAME} — 박스 안의 대상을 분할하는 사전학습 모델 "
+           "(github.com/ChaoningZhang/MobileSAM). 위 2번 ROI가 AI에게 주는 박스입니다. 교육용 결과이며 진단에 쓰지 않습니다.")
 
 
 def truth_on(index):
@@ -365,7 +471,7 @@ def truth_on(index):
 
 def run_ai(index, mode, box, lv, wd):
     """index번째 장을 창(lv, wd)으로 바꾸고 입력(mode)·박스로 AI 분할. (AI 입력 영상, 마스크, 점수)
-    7번 화면과 9번 재현 확인이 같은 함수를 쓴다."""
+    8번 화면과 10번 재현 확인이 같은 함수를 쓴다."""
     ct8 = window_to_uint8(ct.volume[index], level=lv, width=wd)
     pet8 = None
     if mode != "CT":
@@ -379,7 +485,7 @@ def run_ai(index, mode, box, lv, wd):
 
 
 px_mm2 = ct.pixel_spacing[0] * ct.pixel_spacing[1]
-ai_record = None   # 9번에서 처리 이력으로 저장할 AI 결과 (켜져 있고 성공했을 때만)
+ai_record = None   # 10번에서 처리 이력으로 저장할 AI 결과 (켜져 있고 성공했을 때만)
 ai_on = st.toggle("AI 분할 켜기", value=False, key="ai_on",
                   help="켜면 지금 슬라이스와 ROI 박스로 AI가 종양 마스크를 추론합니다. 슬라이스를 바꾸면 처음 한 번 약 1초 걸려요.")
 if ai_on:
@@ -428,14 +534,14 @@ if ai_on:
                         st.success(f"AI가 박스를 통째로 칠한 것보다 Dice {gain:+.3f} 더 잘 맞췄습니다.")
                 else:
                     st.caption("이 장에는 정답 윤곽이 없어 정확도는 계산하지 않습니다.")
-                st.caption(f"판정: **{feats['verdict']}** · 아래 9번에서 '저장할 결과'를 AI로 고르면 처리 이력에 남습니다.")
+                st.caption(f"판정: **{feats['verdict']}** · 아래 10번에서 '저장할 결과'를 AI로 고르면 처리 이력에 남습니다.")
             ai_record = {"params": {"model": MODEL_NAME, "input": mode, "prompt": "box", "source": MODEL_SOURCE},
                          "features": feats, "image": cv2.cvtColor(shown, cv2.COLOR_RGB2BGR)}  # PNG 저장은 BGR 순서
 
 # ---------------------------------------------------------------
-# 8. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
+# 9. 정답(RTSTRUCT) 종양 면적·부피 — AI 평가 기준 (core/tumor.py)
 # ---------------------------------------------------------------
-st.subheader("8. 정답 종양 면적·부피 (RTSTRUCT 기준)")
+st.subheader("9. 정답 종양 면적·부피 (RTSTRUCT 기준)")
 st.caption("데이터에 들어 있는 정답 종양 윤곽(RTSTRUCT)으로 면적과 부피를 계산합니다. "
            "이 값은 AI 분할 결과가 얼마나 맞았는지 비교하는 기준이며, AI 결과가 아닙니다. "
            "교육용 계산값이며 진단에 쓰지 않습니다.")
@@ -487,16 +593,16 @@ else:
                 st.caption(f"이 슬라이스에는 종양 윤곽이 없습니다. 슬라이스 {tm['max_index'] + 1}에서 단면이 가장 큽니다.")
 
 # ---------------------------------------------------------------
-# 9. 처리 이력 저장 · 조회 (core/history.py)
+# 10. 처리 이력 저장 · 조회 (core/history.py)
 # ---------------------------------------------------------------
-st.subheader("9. 처리 이력")
+st.subheader("10. 처리 이력")
 features_rec = {**features, **({"area_mm2": round(area_mm2, 1)} if area_mm2 is not None else {})}
 if roi_record:
     features_rec.update({"roi_hu_mean": roi_record["hu_mean"], "roi_hu_std": roi_record["hu_std"],
                          "roi_area_mm2": round(roi_record["area_mm2"], 1)})
 window_rec = {"level": int(level), "width": int(width)}
 
-# 무엇을 저장할지: 영상처리 알고리즘 결과(4번) 또는 AI 분할 결과(7번)
+# 무엇을 저장할지: 영상처리 알고리즘 결과(4번) 또는 AI 분할 결과(8번)
 target = "algo"
 if ai_record is not None:
     target = st.radio("저장할 결과", ["algo", "ai"], horizontal=True, key="hist_target",
@@ -607,7 +713,7 @@ if histories:
 ai_hist = [h for h in histories if is_ai(h)]
 with st.expander(f"🤖 AI 사례 모아 보기 (보고서용) · {len(ai_hist)}건", expanded=False):
     if not ai_hist:
-        st.caption("7번에서 AI를 켜고, 9번 '저장할 결과'를 AI로 골라 저장하면 여기에 모입니다.")
+        st.caption("8번에서 AI를 켜고, 10번 '저장할 결과'를 AI로 골라 저장하면 여기에 모입니다.")
     for label in ("잘된 사례", "안된 사례", "정답 없음"):
         group = [h for h in ai_hist if (h.get("features") or {}).get("verdict") == label]
         if not group:
