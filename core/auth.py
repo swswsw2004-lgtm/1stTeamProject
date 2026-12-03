@@ -10,6 +10,9 @@
     from core.auth import require_login
     user = require_login()      # 로그인 안 했으면 여기서 화면이 멈춤
     user.uid, user.email, user.name, user.role
+
+    from core.auth import require_role
+    user = require_role("reviewer", "admin")   # 이 역할이 아니면 여기서 화면이 멈춤
 """
 from __future__ import annotations  # Python 3.9에서도 'User | None' 같은 타입 표기가 동작하게 함
 
@@ -131,5 +134,18 @@ def require_login() -> User:
     user = current_user()
     if user is None:
         st.warning("로그인이 필요합니다. 첫 화면에서 로그인하세요.")
+        st.stop()
+    return user
+
+
+def require_role(*roles: str) -> User:
+    """페이지 맨 위에서 호출. 로그인 + 허용된 역할인지 확인하고, 아니면 안내를 띄우고 화면 실행을 멈춘다.
+
+    메뉴(core/menu.py)에서 숨기는 것과 별개로, 화면 안에서 한 번 더 막는다. (docs/permissions.md)
+    """
+    user = require_login()
+    if user.get("role") not in roles:
+        names = "·".join(ROLES.get(r, r) for r in roles)
+        st.error(f"이 화면은 {names}만 사용할 수 있습니다.")
         st.stop()
     return user

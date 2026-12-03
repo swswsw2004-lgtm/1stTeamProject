@@ -26,7 +26,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from core.auth import require_login
+from core.auth import require_role
 from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, MODEL_VERSION, AiSegError, SamOnnx, ai_features, make_input,
                          pet_to_uint8)
 from core.cache import load_rtstruct_cached, load_volume_cached
@@ -44,7 +44,7 @@ from core.tumor import TumorError, mask_on_slice, overlap, tumor_metrics
 from core.workflow import STATUS_NAMES
 
 st.set_page_config(page_title="영상처리", page_icon="🧪", layout="wide")
-user = require_login()
+user = require_role("reviewer", "admin")   # 메뉴와 같은 권한 (docs/permissions.md)
 
 try:  # 결과 PNG: STORAGE/results/<케이스ID>/<이력ID>.png (secrets.toml이 없으면 기본 위치)
     STORAGE = st.secrets.get("storage_dir", "./data/storage")
