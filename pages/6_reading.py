@@ -91,11 +91,16 @@ def cls_scan(ct_uid, pt_uid, _ct, _pt):
 
 @st.cache_resource(max_entries=1, show_spinner="PET을 CT 격자로 맞추는 중입니다 (처음 한 번)...")
 def pet_on_ct_volume(ct_uid, pt_uid, _ct, _pt):
-    """PET 전체를 CT 격자로 맞춰 8비트로 저장 (격자·3면 모두에 PET을 겹치려고). 메모리 절약을 위해 uint8."""
-    raw = [pet_on_ct_slice(_ct, _pt, k)[0] for k in range(_ct.volume.shape[0])]
-    vol = np.nan_to_num(np.stack(raw).astype(np.float32), nan=0.0)
-    top = float(np.percentile(vol[vol > 0], 99.5)) if (vol > 0).any() else 1.0
-    return np.clip(vol / max(top, 1e-6) * 255, 0, 255).astype(np.uint8)
+    """PET 전체를 CT 격자로 맞춰 8비트로 저장 (격자·3면 모두에 PET을 겹치려고).
+    메모리 절약: 밝기 상한(99.5%)을 PET 원본 볼륨에서 먼저 구해 uint8 배열에 장마다 바로 쓴다.
+    (예전엔 float32 볼륨과 복사본을 여러 개 만들어 한 명에 약 1.2GB → 지금 약 0.1GB)"""
+    v = _pt.volume
+    top = float(np.percentile(v[v > 0], 99.5)) if (v > 0).any() else 1.0
+    out = np.empty(_ct.volume.shape, np.uint8)
+    for k in range(len(out)):
+        raw = np.nan_to_num(pet_on_ct_slice(_ct, _pt, k)[0], nan=0.0)
+        out[k] = np.clip(raw * (255.0 / max(top, 1e-6)), 0, 255)
+    return out
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
@@ -549,7 +554,7 @@ with grid_area:
         pl = planes(ct, k, r_c, c_c, out=CELL["MPR"])
 
         class _P:  # planes()에 PET 볼륨을 넘기기 위한 가벼운 대역
-            volume = pet_vol.astype(np.float32) if (ss["vw_pet"] and pet_vol is not None) else None
+            volume = pet_vol if (ss["vw_pet"] and pet_vol is not None) else None   # uint8 그대로 (float 복사본 X)
             pixel_spacing, slice_spacing = ct.pixel_spacing, ct.slice_spacing
         ppl = planes(_P, k, r_c, c_c, out=CELL["MPR"]) if _P.volume is not None else {}
         for col, name in ((c2, "coronal"), (c3, "sagittal")):
