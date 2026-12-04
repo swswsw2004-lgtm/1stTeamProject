@@ -36,7 +36,7 @@ from core.auth import require_role
 from core.ai_seg import (INPUT_MODES, MODEL_NAME, MODEL_SOURCE, AiSegError, SamOnnx, ai_features, make_input,
                          pet_to_uint8)
 from core.ai_cls import (CLS_MODEL_NAME, CLS_MODEL_SOURCE, CLS_MODEL_VERSION, CLS_ONNX, CLS_WINDOW, AiClsError, ClsOnnx,
-                         auc_score, cls_curve_image, cls_features, cls_input, confusion, pet_volume_u8,
+                         auc_score, cls_curve_image, cls_features, cls_volume, confusion,
                          slice_labels, tumor_roi_name)
 from core.cache import load_rtstruct_cached, load_volume_cached
 from core.dicom_io import DicomLoadError, find_series
@@ -135,9 +135,7 @@ def load_cls_info() -> dict:
 @st.cache_data(max_entries=4, show_spinner="AI가 CT 전체 장을 훑는 중입니다 (처음 한 번 수 초)...")
 def cls_scan(ct_uid, pt_uid, _ct, _pt):
     """환자 한 명의 모든 장에 대해 '종양이 있을 확률'. 같은 CT·PET 조합이면 다시 계산하지 않는다."""
-    pet8 = pet_volume_u8(_ct, _pt)
-    batch = np.stack([cls_input(_ct.volume[k], pet8[k]) for k in range(_ct.volume.shape[0])])
-    return get_cls().predict(batch)
+    return get_cls().predict(cls_volume(_ct, _pt))
 
 
 @st.cache_data(max_entries=4, show_spinner=False)

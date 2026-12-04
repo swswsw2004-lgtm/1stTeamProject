@@ -28,7 +28,7 @@ PET_TOP_PERCENTILE = 99.5                        # 환자 전체 몸 안쪽 PET 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)   # ImageNet 사전학습 모델의 정규화 값
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 CLS_MODEL_NAME = "MobileNetV3-Small (전이학습, ONNX)"
-CLS_MODEL_VERSION = "mobilenetv3s-cls-1.0"          # 모델을 다시 학습하거나 전처리가 바뀌면 올린다 (처리 이력에 저장)
+CLS_MODEL_VERSION = "mobilenetv3s-cls-1.1"          # 모델을 다시 학습하거나 전처리가 바뀌면 올린다 (처리 이력에 저장)
 CLS_MODEL_SOURCE = "torchvision MobileNetV3-Small (ImageNet 사전학습) → TCIA STS 34명 전이학습"
 CLS_ONNX = "weights/cls_mobilenetv3.onnx"
 
@@ -46,19 +46,27 @@ def ct_to_uint8(hu: np.ndarray, window=CLS_WINDOW) -> np.ndarray:
     return np.clip((hu.astype(np.float32) - lo) / width * 255, 0, 255).astype(np.uint8)
 
 
-def pet_volume_u8(ct, pt) -> np.ndarray:
-    """PET 전체를 CT 격자에 맞춘 뒤 '환자 하나 기준'으로 8비트로 바꾼다. (장 수, 행, 열) uint8.
+def cls_volume(ct, pt, size: int = CLS_SIZE) -> np.ndarray:
+    """환자 한 명의 모든 장 모델 입력 (장 수, size, size, 3) uint8 = [CT, PET, CT].
 
-    분할(ai_seg.pet_to_uint8)은 장마다 밝기를 다시 맞추지만, 분류는 그러면 안 된다:
-    종양이 없는 장도 제일 밝은 곳을 255로 늘려 버려서 '섭취가 높은 장인지'를 알 수 없게 된다.
-    그래서 환자 전체 몸 안쪽 값의 99.5% 지점 하나로 모든 장을 같은 기준으로 바꾼다."""
+    메모리 절약: 예전엔 PET 전체를 512×512 float32로 쌓은 뒤 줄여서 한 명에 약 0.9GB.
+    지금은 장마다 먼저 size×size로 줄인 뒤 쌓는다 (약 0.2GB).
+    PET 밝기 기준은 그대로 '환자 하나 기준': 몸 안쪽(CT > BODY_HU) PET 값의 99.5% 지점을 255로."""
     from core.fusion import pet_on_ct_slice        # DICOM 읽기 모듈은 필요할 때만
 
     n = ct.volume.shape[0]
-    raw = np.stack([np.nan_to_num(pet_on_ct_slice(ct, pt, k)[0], nan=0.0) for k in range(n)]).astype(np.float32)
-    body = ct.volume > BODY_HU
-    top = float(np.percentile(raw[body], PET_TOP_PERCENTILE)) if body.any() else float(raw.max())
-    return np.clip(raw / max(top, 1e-6) * 255, 0, 255).astype(np.uint8)
+    ct8 = np.empty((n, size, size), np.uint8)
+    pet = np.empty((n, size, size), np.float32)
+    body = np.empty((n, size, size), bool)
+    for k in range(n):
+        hu = ct.volume[k]
+        ct8[k] = to_square(ct_to_uint8(hu), size)
+        pet[k] = to_square(np.nan_to_num(pet_on_ct_slice(ct, pt, k)[0], nan=0.0), size)
+        body[k] = to_square((hu > BODY_HU).astype(np.uint8) * 255, size) >= 128   # 여백(0)은 몸 밖
+    top = float(np.percentile(pet[body], PET_TOP_PERCENTILE)) if body.any() else float(pet.max())
+    np.multiply(pet, 255.0 / max(top, 1e-6), out=pet)        # 복사본 없이 제자리 계산
+    pet8 = np.clip(pet, 0, 255, out=pet).astype(np.uint8)
+    return np.stack([ct8, pet8, ct8], axis=-1)
 
 
 def to_square(img: np.ndarray, size: int = CLS_SIZE) -> np.ndarray:

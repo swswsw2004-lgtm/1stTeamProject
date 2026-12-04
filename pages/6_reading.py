@@ -31,7 +31,7 @@ from core.cache import load_rtstruct_cached, load_volume_cached
 from core.fusion import FusionError, blend, colorize, pet_on_ct_slice
 from core.mpr import CYAN, YELLOW, crosshair, fit_square, planes
 from core import workflow as wf
-from core.ai_cls import AiClsError, ClsOnnx, cls_input, pet_volume_u8
+from core.ai_cls import AiClsError, ClsOnnx, cls_volume
 from core.history import (AI_ALGORITHM, FirestoreHistoryStore, check_can_save_history, new_request_id,
                           save_history)
 from core.pacs_data import (case_report, case_series, compose_report, get_image_store, get_review_store,
@@ -86,8 +86,7 @@ def get_cls():
 @st.cache_data(max_entries=4, show_spinner="AI가 CT 전체 장을 훑는 중입니다 (처음 한 번 수 초)...")
 def cls_scan(ct_uid, pt_uid, _ct, _pt):
     """분류 AI: 장마다 종양일 확률 (영상처리 화면 7번과 같은 모델·전처리)."""
-    pet8 = pet_volume_u8(_ct, _pt)
-    return get_cls().predict(np.stack([cls_input(_ct.volume[k], pet8[k]) for k in range(_ct.volume.shape[0])]))
+    return get_cls().predict(cls_volume(_ct, _pt))
 
 
 @st.cache_resource(max_entries=1, show_spinner="PET을 CT 격자로 맞추는 중입니다 (처음 한 번)...")
