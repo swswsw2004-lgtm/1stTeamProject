@@ -50,6 +50,7 @@ LAYOUTS = {"1×1": 1, "2×2": 4, "3×3": 9, "MPR": 0, "PET/CT": 0}
 CELL = {"1×1": 600, "2×2": 400, "3×3": 300, "MPR": 470, "PET/CT": 470}
 ZOOMS = (1.0, 1.5, 2.0, 3.0, 4.0)
 GREEN = (90, 230, 120)
+SKY = (135, 206, 250)        # AI 분할 결과 윤곽선 (하늘색): PET 컬러(빨강~노랑)와 겹치지 않게
 
 # ---------------------------------------------------------------
 # 데이터
@@ -481,10 +482,7 @@ def axial(kk, size, zoom_, *, pet=None, draw_box=True, selected=False, title="AX
     pet_u8 = pet if pet is not None else (pet_vol[kk] if (ss["vw_pet"] and pet_vol is not None) else None)
     img = with_pet(gray, warp(pet_u8, tf) if pet_u8 is not None else None)
     if ai_mask is not None and kk == k:
-        m = warp(ai_mask.astype(np.uint8), tf, nearest=True) > 0
-        over = img.copy()
-        over[m] = (255, 60, 60)
-        img = cv2.addWeighted(img, 0.62, over, 0.38, 0)
+        outline(img, ai_mask, tf, SKY)       # 빨간 채우기 대신 하늘색 윤곽선 (PET을 켜도 구분되게)
     if ss["vw_truth"]:
         outline(img, truth_mask(kk), tf, GREEN)
     if draw_box and kk == k:
