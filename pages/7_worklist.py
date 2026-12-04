@@ -17,7 +17,7 @@ import streamlit as st
 from core.auth import require_role
 from core import workflow as wf
 from core.pacs_data import (STATUS_BADGE, case_report, get_image_store, get_review_store, image_summary,
-                            parse_report, worklist_cases)
+                            parse_report, sort_images, worklist_cases)
 
 st.set_page_config(page_title="워크리스트", page_icon="📋", layout="wide", initial_sidebar_state="collapsed")
 user = require_role("reviewer", "admin")   # 메뉴와 같은 권한 (docs/permissions.md)
@@ -163,7 +163,7 @@ with left:
                 st.markdown(f'<div class="{cls}">' + "".join(f"<div>{x}</div>" for x in cells) + "</div>",
                             unsafe_allow_html=True)
 
-imgs = images_of(sel)
+imgs = sort_images(images_of(sel))      # CT → PT → RT 순
 with right:
     st.markdown(f'<div class="wl-cap">🗂️ 시리즈 <span>{html.escape(sel)}</span></div>', unsafe_allow_html=True)
     with st.container(key="wl_side"):
