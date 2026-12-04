@@ -63,6 +63,11 @@ def image_summary(images: list[dict]) -> tuple[str, int]:
     return " / ".join("RT" if m == "RTSTRUCT" else m for m in mods) or "-", sum(int(d.get("num_files") or 0) for d in images)
 
 
+def sort_images(images: list[dict]) -> list[dict]:
+    """등록 영상을 CT → PT → RT 순으로 (같은 종류는 시리즈 이름순). 워크리스트 시리즈 목록용."""
+    return sorted(images, key=lambda d: (MODALITY_ORDER.get(d.get("modality"), 9), d.get("series_description") or ""))
+
+
 # ---------------------------------------------------------------
 # 시리즈 (등록된 영상 → DICOM 파일 목록)
 # ---------------------------------------------------------------

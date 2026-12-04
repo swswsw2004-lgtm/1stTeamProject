@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from core.ai_cls import (CLS_SIZE, AiClsError, ClsOnnx, auc_score, best_threshold, cls_input, confusion,
+from core.ai_cls import (CLS_SIZE, AiClsError, ClsOnnx, auc_score, best_threshold, cls_input, cls_volume, confusion,
                          ct_to_uint8, normalize, split_patients, to_square, top1_hit, tumor_roi_name)
 
 
@@ -25,6 +25,19 @@ def test_cls_input_channels():
     assert x.shape == (CLS_SIZE, CLS_SIZE, 3) and x.dtype == np.uint8
     c = x[CLS_SIZE // 2, CLS_SIZE // 2]
     assert c[0] == c[2] == 127 and c[1] == 200               # [CT, PET, CT]
+
+
+def test_cls_volume_shrinks_before_stacking(monkeypatch):
+    from types import SimpleNamespace
+    import core.fusion
+    vol = np.full((4, 64, 48), -1000, np.float32)
+    vol[:, 16:48, 12:36] = 40                                  # 몸 안쪽
+    monkeypatch.setattr(core.fusion, "pet_on_ct_slice",
+                        lambda ct, pt, k: (np.full((64, 48), float(k), np.float32), k))
+    x = cls_volume(SimpleNamespace(volume=vol), None)
+    assert x.shape == (4, CLS_SIZE, CLS_SIZE, 3) and x.dtype == np.uint8
+    assert np.array_equal(x[..., 0], x[..., 2])                # [CT, PET, CT]
+    assert x[0, ..., 1].max() == 0 and x[3, ..., 1].max() == 255   # 환자 하나 기준: 가장 밝은 장만 255
 
 
 def test_cls_input_size_mismatch():
