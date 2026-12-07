@@ -119,6 +119,8 @@ tumor_metrics/{metric_id}           종양 정량 결과 (특화, W3)   (역할3
 - `params`: `{"model": "MobileSAM (ONNX)", "input": "CT+PET", "prompt": "box", "source": "https://github.com/ChaoningZhang/MobileSAM"}`
 - `roi`: AI에게 준 박스, `roi_applied`: 항상 `true`
 - `features`: `ai_area_mm2`, `ai_px`, `model_score`, (정답이 있으면) `dice`, `sensitivity`, `precision`, `box_dice`(박스 전체 칠하기 기준값), `dice_gain`, `truth_area_mm2`, `verdict`(`잘된 사례` / `안된 사례` / `정답 없음`)
+  - 판독 뷰어에서 저장하면 AI 판정 값도 같이 들어간다 (core/ai_judge.py `judge_history_fields`): `ai_judge`(`종양 의심` / `종양 없음` / `불확실`), `judge_version`(`rule-1.1`), `pet_ratio`(AI 영역 PET 평균 ÷ 주변 근육), `pet_hot_ratio`(AI 영역 상위 10% 지점 ÷ 주변 근육, 판정에 쓰는 값), `box_pet_ratio`(박스 안 최고 섭취 ÷ 주변), `long_cm`, `short_cm`, `hu_mean`, `box_fill`
+  - `verdict`는 정답 윤곽과 비교한 **채점 결과**, `ai_judge`는 정답 없이 AI가 내린 **판정**이라 서로 다르다
 - `result_path`: AI 결과를 겹친 영상(빨강 = AI, 초록 = 정답, 노랑 = 박스)
 - 재현 확인은 결과 영상 비교 대신, 같은 설정으로 AI를 다시 돌려 `ai_px`와 `dice`가 같은지 본다
 
