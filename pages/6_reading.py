@@ -14,6 +14,7 @@
 데이터: 워크리스트에서 고른 케이스(Firestore)의 등록 영상을 storage_dir에서 읽는다 (뷰어 화면과 같은 방식)
 AI ①: '🎯 종양장' = 분류 AI(core.ai_cls)로 종양 확률이 가장 높은 장으로 이동
 AI ②: ⬚ ROI로 축면에 박스 → '🤖 AI' = MobileSAM 분할. '💾 AI 결과 이력 저장' = 처리 이력(ai_seg)
+AI ③: 분할 결과 + PET 섭취·면적·CT HU·분류 확률 → 종양 의심/없음/불확실 판정과 판독 소견 초안 (core.ai_judge)
 판독문: 역할4의 요약 리포트 메모(core.memos)에 [소견]/[결론]/[AI 판정]으로 저장, 판독 완료 = 상태 '완료'(core.workflow)
        권한도 역할4 규칙 그대로 (배정된 검토 담당자, 검토 중일 때만 쓰기)
 """
@@ -32,6 +33,8 @@ from core.fusion import FusionError, blend, colorize, pet_on_ct_slice
 from core.mpr import CYAN, YELLOW, crosshair, fit_square, planes
 from core import workflow as wf
 from core.ai_cls import AiClsError, ClsOnnx, cls_volume
+from core.ai_judge import (UNSURE, VERDICT_ICON, AiJudgeError, finding_text, judge, judge_features,
+                           judge_history_fields, judge_summary, load_rule)
 from core.history import (AI_ALGORITHM, FirestoreHistoryStore, check_can_save_history, new_request_id,
                           save_history)
 from core.pacs_data import (case_report, case_series, compose_report, get_image_store, get_review_store,
@@ -167,6 +170,7 @@ if ss.pop("vw_cls_go", False) and pt_doc is not None:
     try:
         _probs = cls_scan(ct.series_uid, pt_doc["series_uid"], ct, load_volume_cached(pt_doc["files"]))
         _best = int(np.argmax(_probs))
+        ss["vw_cls_probs"] = (ct.series_uid, np.asarray(_probs, np.float32))     # AI 판정에서 이 장의 분류 확률로 씀
         ss["rd_k"] = _best + 1
         ss["vw_cls_msg"] = f"AI 종양 장 찾기: {_best + 1}번 장 (확률 {_probs[_best]:.3f})"
     except (AiClsError, FusionError) as e:
@@ -366,7 +370,7 @@ with main:
 # 영상 재료: PET(CT 격자), 정답 윤곽, AI
 # ---------------------------------------------------------------
 pet_series, pet_vol = None, None
-need_pet = pt_doc is not None and (ss["vw_pet"] or layout == "PET/CT" or (ss["vw_ai"] and mode != "CT"))
+need_pet = pt_doc is not None and (ss["vw_pet"] or layout == "PET/CT" or ss["vw_ai"])   # AI 판정은 CT 입력이어도 PET 섭취를 봄
 if need_pet:
     try:
         pet_series = load_volume_cached(pt_doc["files"])
@@ -427,6 +431,19 @@ if ss["vw_ai"]:
         cv2.rectangle(full, (int(bx), int(by)), (int(bx + bw - 1), int(by + bh - 1)), (255, 255, 0), 1)
         res["full_bgr"] = cv2.cvtColor(full, cv2.COLOR_RGB2BGR)
         res["mask_px"] = int(ai_mask.sum())
+        # AI 판정: 잘라 낸 영역의 PET 섭취·면적·CT HU·분류 확률로 종양 의심/없음/불확실 (입력 방식과 상관없이 PET이 있으면 씀)
+        try:
+            pet_raw = pet_on_ct_slice(ct, pet_series, k)[0] if pet_series is not None else None
+            cp = ss.get("vw_cls_probs")
+            cls_p = float(cp[1][k]) if cp and cp[0] == ct.series_uid and k < len(cp[1]) else None
+            jf = judge_features(ai_mask, score, (bx, by, bw, bh), ct.volume[k], pet_raw, ct.pixel_spacing,
+                                cls_prob=cls_p, orientation=ct.orientation)
+            jv, jwhy = judge(jf, load_rule())
+            res.update({"judge": jv, "judge_why": jwhy, "judge_f": jf,
+                        "judge_text": finding_text(jv, jf, k + 1)})
+            ai_note += f" · {jv}"
+        except (AiJudgeError, FusionError) as e:
+            res.update({"judge": UNSURE, "judge_why": [f"판정 계산 실패: {e}"], "judge_f": {}, "judge_text": ("", "")})
         last = ss.get("rd_ai_result")
         if not last or {kk: last.get(kk) for kk in ("mode", "slice", "box", "patient")} != \
                 {kk: res[kk] for kk in ("mode", "slice", "box", "patient")}:
@@ -621,17 +638,24 @@ if ss.get("rd_loaded_report") != (case_id, report.get("updated_at") if report el
 
 
 def ai_summary(r) -> str:
-    text = (f"AI({r['model']}, 입력 {r['mode']}) 분할 결과, 슬라이스 {r['slice']}에서 "
-            f"종양 추정 면적 약 {r['area_mm2']:.0f} mm²")
-    if "dice" in r:
-        text += f" (정답 윤곽 {r['truth_mm2']:.0f} mm² 대비 Dice {r['dice']:.3f})"
-    return text + "."
+    """판독문 [AI 판정] 줄의 요약. 판정이 있으면 판정 요약, 없으면(예전 결과) 면적만."""
+    if r.get("judge") and r.get("judge_f"):
+        return judge_summary(r["judge"], r["judge_f"]) + f", 슬라이스 {r['slice']}"
+    return f"AI({r['model']}, 입력 {r['mode']}) 슬라이스 {r['slice']}, 종양 추정 면적 약 {r['area_mm2']:.0f} mm²"
 
 
 def take_ai():
-    if ai:
-        cur = ss.get(fk, "")
-        ss[fk] = (cur + "\n" if cur else "") + ai_summary(ai)
+    """AI 판정을 판독문 말투의 소견·결론 초안으로 붙여 넣는다. 불확실이면 넣지 않고 박스를 다시 그리게 안내."""
+    if not ai:
+        return
+    find, conc = ai.get("judge_text") or ("", "")
+    if not find:
+        ss["rd_flash"] = (False, "AI 판정이 '불확실'이라 소견 초안을 만들지 않았습니다. "
+                                 "종양을 감싸도록 박스를 다시 그리고 AI를 다시 돌려 주세요.")
+        return
+    cur_f, cur_c = ss.get(fk, "").strip(), ss.get(ck, "").strip()
+    ss[fk] = (cur_f + "\n" if cur_f else "") + "[AI 초안] " + find
+    ss[ck] = (cur_c + "\n" if cur_c else "") + "[AI 초안] " + conc
 
 
 def memo_request_id():
@@ -653,7 +677,7 @@ with w_left.container(border=True):
     with h1:
         hist = [h for h in ss.get("rd_ai_history", []) if h["patient"] == case_id]
         if hist:
-            st.dataframe([{"시각": h["time"], "입력": h["mode"], "IM": h["slice"],
+            st.dataframe([{"시각": h["time"], "입력": h["mode"], "IM": h["slice"], "판정": h.get("judge", "-"),
                            "Dice": h.get("dice", "-"), "대비": h.get("gain", "-")} for h in hist],
                          hide_index=True, height=230)
         else:
@@ -681,12 +705,21 @@ with w_mid.container(border=True):
         good = ai.get("gain") is not None and ai["gain"] >= 0.05
         verdict = ("✅ 박스 전체보다 잘 맞음" if good else "⚠️ 박스 전체와 비슷함 (경계를 못 잡았을 가능성)") \
             if "gain" in ai else "정답 윤곽이 없어 정확도 계산 안 함"
-        items = [("모델", ai["model"]), ("입력 영상", ai["mode"]), ("슬라이스", f"{ai['slice']} / {ai['n']}"),
-                 ("AI 종양 면적", f"{ai['area_mm2']:.0f} mm²"), ("모델 점수", f"{ai['score']:.3f} (참고용)")]
+        jv = ai.get("judge")
+        if jv:
+            c_txt.markdown(f"#### {VERDICT_ICON[jv]} AI 판정: {jv}")
+            c_txt.caption("\n".join(f"- {w}" for w in ai.get("judge_why", [])))
+            if jv == UNSURE:
+                c_txt.warning("판정 보류: 종양(고섭취 부위)을 감싸도록 ⬚ ROI 박스를 다시 그린 뒤 AI를 다시 돌려 주세요.")
+        jf = ai.get("judge_f") or {}
+        items = [("모델", f"{ai['model']} · 입력 {ai['mode']}"), ("슬라이스", f"{ai['slice']} / {ai['n']}"),
+                 ("AI 종양 면적", f"{ai['area_mm2']:.0f} mm²" + (f" (약 {jf['long_cm']:.1f} × {jf['short_cm']:.1f} cm)"
+                                                              if jf.get("long_cm") else "")),
+                 ("모델 점수", f"{ai['score']:.3f} (경계가 깔끔한 정도, 참고용)")]
         if "dice" in ai:
             items += [("정답 대비 Dice", f"{ai['dice']:.3f} (민감도 {ai['sens']:.3f}, 정밀도 {ai['prec']:.3f})"),
-                      ("박스 전체 대비", f"{ai['gain']:+.3f} (박스 전체 Dice {ai['base_dice']:.3f})")]
-        items.append(("판정", verdict))
+                      ("박스 전체 대비", f"{ai['gain']:+.3f} (박스 전체 Dice {ai['base_dice']:.3f})"),
+                      ("정답 대비 검증", verdict)]
         c_txt.markdown("\n".join(f"- **{a}**: {b}" for a, b in items))
         decision = st.radio("판독의 AI 판정", ["보류", "채택", "기각"], horizontal=True, key=dk,
                             help="AI 결과를 판독에 반영할지 판독의가 결정합니다.")
@@ -707,7 +740,7 @@ with w_right.container(border=True):
             ss["rd_flash"] = wf.change_status(store, case_id, wf.IN_REVIEW, user, expected_from=status)
             st.rerun()
     st.button("AI 소견 가져오기", on_click=take_ai, disabled=ai is None or not can_edit, use_container_width=True,
-              help="① AI 결과 요약을 소견 칸에 붙여 넣습니다. 그다음 판독의가 고쳐 쓰면 됩니다.")
+              help="① AI 판정을 판독문 말투의 소견·결론 초안으로 붙여 넣습니다. 그다음 판독의가 고쳐 쓰면 됩니다.")
 
     def report_text():
         return compose_report(ss.get(fk, ""), ss.get(ck, ""),
@@ -749,6 +782,8 @@ with w_right.container(border=True):
                               "verdict": "잘된 사례" if ai["gain"] >= 0.05 else "안된 사례"})
             else:
                 feats["verdict"] = "정답 없음"
+            if ai.get("judge"):
+                feats.update(judge_history_fields(ai["judge"], ai.get("judge_f") or {}))
             key = repr((case_id, ai["slice"], ai["mode"], ai["box"]))
             if ss.get("rd_hist_key") != key:
                 ss["rd_hist_key"], ss["rd_hist_req"] = key, new_request_id()
