@@ -31,7 +31,7 @@ from core.cache import load_rtstruct_cached, load_volume_cached
 from core.fusion import FusionError, blend, colorize, pet_on_ct_slice
 from core.mpr import CYAN, YELLOW, crosshair, fit_square, planes
 from core import workflow as wf
-from core.ai_cls import AiClsError, ClsOnnx, cls_input, pet_volume_u8
+from core.ai_cls import AiClsError, ClsOnnx, cls_volume
 from core.history import (AI_ALGORITHM, FirestoreHistoryStore, check_can_save_history, new_request_id,
                           save_history)
 from core.pacs_data import (case_report, case_series, compose_report, get_image_store, get_review_store,
@@ -50,6 +50,7 @@ LAYOUTS = {"1×1": 1, "2×2": 4, "3×3": 9, "MPR": 0, "PET/CT": 0}
 CELL = {"1×1": 600, "2×2": 400, "3×3": 300, "MPR": 470, "PET/CT": 470}
 ZOOMS = (1.0, 1.5, 2.0, 3.0, 4.0)
 GREEN = (90, 230, 120)
+SKY = (135, 206, 250)        # AI 분할 결과 윤곽선 (하늘색): PET 컬러(빨강~노랑)와 겹치지 않게
 
 # ---------------------------------------------------------------
 # 데이터
@@ -86,17 +87,21 @@ def get_cls():
 @st.cache_data(max_entries=4, show_spinner="AI가 CT 전체 장을 훑는 중입니다 (처음 한 번 수 초)...")
 def cls_scan(ct_uid, pt_uid, _ct, _pt):
     """분류 AI: 장마다 종양일 확률 (영상처리 화면 7번과 같은 모델·전처리)."""
-    pet8 = pet_volume_u8(_ct, _pt)
-    return get_cls().predict(np.stack([cls_input(_ct.volume[k], pet8[k]) for k in range(_ct.volume.shape[0])]))
+    return get_cls().predict(cls_volume(_ct, _pt))
 
 
 @st.cache_resource(max_entries=1, show_spinner="PET을 CT 격자로 맞추는 중입니다 (처음 한 번)...")
 def pet_on_ct_volume(ct_uid, pt_uid, _ct, _pt):
-    """PET 전체를 CT 격자로 맞춰 8비트로 저장 (격자·3면 모두에 PET을 겹치려고). 메모리 절약을 위해 uint8."""
-    raw = [pet_on_ct_slice(_ct, _pt, k)[0] for k in range(_ct.volume.shape[0])]
-    vol = np.nan_to_num(np.stack(raw).astype(np.float32), nan=0.0)
-    top = float(np.percentile(vol[vol > 0], 99.5)) if (vol > 0).any() else 1.0
-    return np.clip(vol / max(top, 1e-6) * 255, 0, 255).astype(np.uint8)
+    """PET 전체를 CT 격자로 맞춰 8비트로 저장 (격자·3면 모두에 PET을 겹치려고).
+    메모리 절약: 밝기 상한(99.5%)을 PET 원본 볼륨에서 먼저 구해 uint8 배열에 장마다 바로 쓴다.
+    (예전엔 float32 볼륨과 복사본을 여러 개 만들어 한 명에 약 1.2GB → 지금 약 0.1GB)"""
+    v = _pt.volume
+    top = float(np.percentile(v[v > 0], 99.5)) if (v > 0).any() else 1.0
+    out = np.empty(_ct.volume.shape, np.uint8)
+    for k in range(len(out)):
+        raw = np.nan_to_num(pet_on_ct_slice(_ct, _pt, k)[0], nan=0.0)
+        out[k] = np.clip(raw * (255.0 / max(top, 1e-6)), 0, 255)
+    return out
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
@@ -477,10 +482,7 @@ def axial(kk, size, zoom_, *, pet=None, draw_box=True, selected=False, title="AX
     pet_u8 = pet if pet is not None else (pet_vol[kk] if (ss["vw_pet"] and pet_vol is not None) else None)
     img = with_pet(gray, warp(pet_u8, tf) if pet_u8 is not None else None)
     if ai_mask is not None and kk == k:
-        m = warp(ai_mask.astype(np.uint8), tf, nearest=True) > 0
-        over = img.copy()
-        over[m] = (255, 60, 60)
-        img = cv2.addWeighted(img, 0.62, over, 0.38, 0)
+        outline(img, ai_mask, tf, SKY)       # 빨간 채우기 대신 하늘색 윤곽선 (PET을 켜도 구분되게)
     if ss["vw_truth"]:
         outline(img, truth_mask(kk), tf, GREEN)
     if draw_box and kk == k:
@@ -550,7 +552,7 @@ with grid_area:
         pl = planes(ct, k, r_c, c_c, out=CELL["MPR"])
 
         class _P:  # planes()에 PET 볼륨을 넘기기 위한 가벼운 대역
-            volume = pet_vol.astype(np.float32) if (ss["vw_pet"] and pet_vol is not None) else None
+            volume = pet_vol if (ss["vw_pet"] and pet_vol is not None) else None   # uint8 그대로 (float 복사본 X)
             pixel_spacing, slice_spacing = ct.pixel_spacing, ct.slice_spacing
         ppl = planes(_P, k, r_c, c_c, out=CELL["MPR"]) if _P.volume is not None else {}
         for col, name in ((c2, "coronal"), (c3, "sagittal")):

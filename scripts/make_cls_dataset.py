@@ -29,7 +29,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.ai_cls import cls_input, pet_volume_u8, slice_labels, split_patients, tumor_roi_name  # noqa: E402
+from core.ai_cls import cls_volume, slice_labels, split_patients, tumor_roi_name           # noqa: E402
 from core.dicom_io import find_series, load_rtstruct, load_series                         # noqa: E402
 from core.fusion import roi_names                                                          # noqa: E402
 
@@ -61,8 +61,7 @@ def build_patient(ct_s, pt_s, rt_s):
     if roi is None:
         raise ValueError("종양 윤곽(GTV)이 없습니다")
     y = slice_labels(rt, ct, roi)
-    pet8 = pet_volume_u8(ct, pt)
-    X = np.stack([cls_input(ct.volume[k], pet8[k]) for k in range(len(y))])
+    X = cls_volume(ct, pt)
     return X, y, roi
 
 
