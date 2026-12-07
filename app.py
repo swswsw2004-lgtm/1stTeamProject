@@ -64,7 +64,10 @@ def home_page():
 .tile-name {text-align: center; color: #E2E8F0; font-size: 0.95rem; font-weight: 600; margin-top: 0.5rem;}
 .tile-desc {text-align: center; color: #7D8A99; font-size: 0.74rem; line-height: 1.35; min-height: 3em;
             padding: 0 0.6rem;}
-div[class*="st-key-tile_"] {display: flex; justify-content: center;}
+/* 아이콘 칸을 열 너비로 넓혀 동그라미를 글씨와 같은 가운데에 (12/3: 칸이 132px로 줄어 왼쪽에 붙던 문제) */
+div[class*="st-key-tile_"] {display: flex; justify-content: center; width: 100% !important;}
+div[data-testid="stElementContainer"]:has(> div[class*="st-key-tile_"]),
+div[class*="st-key-tile_"] div[data-testid="stButton"] {width: 100% !important; display: flex; justify-content: center;}
 div[class*="st-key-tile_"] button {width: 132px !important; height: 132px !important; min-height: 132px;
     border-radius: 50% !important; background: #12161B !important; border-width: 5px !important;
     border-style: solid !important; padding: 0 !important; transition: transform .12s, box-shadow .12s;}
