@@ -221,7 +221,15 @@ def load_series(files: list[str | Path]) -> Series:
     datasets = [datasets[i] for i in order]
     paths = [paths[i] for i in order]
 
-    volume = np.stack([to_physical(ds.pixel_array, ds) for ds in datasets])
+    # 메모리 절약 (서버 RAM 2GB): 볼륨을 먼저 한 번에 잡고 장마다 채운 뒤, 그 장의 원본 픽셀은 바로 버린다.
+    # (예전: 원본 바이트 + 디코딩 캐시 + float 장 목록 + 쌓은 볼륨이 동시에 있어 볼륨의 약 3배를 잠깐 씀)
+    rows, cols = shapes.pop()
+    volume = np.empty((len(datasets), rows, cols), np.float32)
+    for i, ds in enumerate(datasets):
+        volume[i] = to_physical(ds.pixel_array, ds)
+        if ds is not first:            # Series.header로 남기는 첫 파일은 그대로 둔다
+            del ds.PixelData           # 원본 바이트와 pixel_array 캐시를 버린다
+            ds._pixel_array = None
     positions = np.array([[float(v) for v in ds.ImagePositionPatient] for ds in datasets])
     orientation = np.array([float(v) for v in first.ImageOrientationPatient])
     locations = slice_locations(positions, orientation)

@@ -14,7 +14,10 @@
 import streamlit as st
 
 from core.auth import AuthError, current_user, login, logout
+from core.memory import limit_heap_growth
 from core.menu import TILE_INFO, menu_for
+
+limit_heap_growth()   # 리눅스 서버에서 다 쓴 메모리를 바로 돌려주기 (core/memory.py)
 
 st.set_page_config(page_title="교육용 웹 PACS", page_icon="🩻", layout="wide")
 

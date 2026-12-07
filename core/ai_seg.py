@@ -54,6 +54,7 @@ class SamOnnx:
             raise AiSegError("onnxruntime이 설치되어 있지 않습니다. pip install onnxruntime") from e
         so = ort.SessionOptions()
         so.intra_op_num_threads = threads           # 서버 CPU를 다 쓰지 않게
+        so.enable_cpu_mem_arena = False             # 추론에 쓴 메모리를 붙잡아 두지 않고 돌려준다 (서버 RAM 2GB, 12/7 측정)
         self.enc = ort.InferenceSession(str(encoder), so, providers=["CPUExecutionProvider"])
         self.dec = ort.InferenceSession(str(decoder), so, providers=["CPUExecutionProvider"])
 

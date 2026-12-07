@@ -248,6 +248,7 @@ class ClsOnnx:
         import onnxruntime as ort
         opt = ort.SessionOptions()
         opt.intra_op_num_threads = threads
+        opt.enable_cpu_mem_arena = False   # 추론에 쓴 메모리를 붙잡아 두지 않고 돌려준다 (서버 RAM 2GB, 12/7 측정)
         self.sess = ort.InferenceSession(str(path), opt, providers=["CPUExecutionProvider"])
         self.input_name = self.sess.get_inputs()[0].name
 
