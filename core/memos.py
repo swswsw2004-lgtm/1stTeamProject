@@ -154,6 +154,11 @@ def ai_line(h):
     if "dice" in f:
         parts.append(f"Dice {number(f['dice'], 3)} (박스 전체 {number(f.get('box_dice'), 3)})")
     parts.append(f.get("verdict", "-"))
+    if f.get("ai_judge"):
+        judge = f"AI 판정 {f['ai_judge']}"
+        if isinstance(f.get("pet_hot_ratio"), (int, float)):
+            judge += f" (PET 주변 대비 {number(f['pet_hot_ratio'], 1)}배)"
+        parts.append(judge)
     return " · ".join(parts)
 
 
@@ -230,6 +235,8 @@ def build_report_draft(case, histories, status_logs):
         lines += ai_models(ai_histories)
         lines += [ai_line(h) for h in ai_histories]
         lines.append("(Dice: 정답(RTSTRUCT) 윤곽과 AI 결과가 겹친 정도, 1에 가까울수록 일치)")
+        if any((h.get("features") or {}).get("ai_judge") for h in ai_histories):
+            lines.append("(AI 판정: 정답 없이 AI 결과와 PET 섭취로 내린 교육용 판단)")
 
     lines += ["", "[상태 변경]"]
     if not status_logs:

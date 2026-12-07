@@ -5,7 +5,8 @@ import streamlit as st
 
 from core import workflow as wf
 from core.auth import require_login
-from core.dashboard import ai_by_input, ai_summary, cls_summary, needs_attention, reviewer_summary, status_counts
+from core.dashboard import (ai_by_input, ai_summary, cls_summary, judge_counts, needs_attention,
+                            reviewer_summary, status_counts)
 from core.firebase import get_db
 from core.history import AI_CLS_ALGORITHM
 from core.review_store import FirestoreReviewStore
@@ -76,6 +77,12 @@ else:
     st.caption("평균 Dice는 정답(RTSTRUCT)과 비교한 기록만으로 계산합니다. 1에 가까울수록 정답과 잘 겹칩니다.")
     st.dataframe(pd.DataFrame([r | {"평균 Dice": dice_text(r["평균 Dice"])} for r in ai_by_input(ai)]),
                  hide_index=True, width="stretch")
+    judges = judge_counts(ai)
+    if judges["판정 없음"] < len(ai):
+        for col, (label, value) in zip(st.columns(len(judges)), judges.items()):
+            col.metric(label, value)
+        st.caption("AI 판정은 정답 없이 AI 결과와 PET 섭취로 내린 판단입니다. "
+                   "판정 없음은 판정 기능이 생기기 전에 저장된 기록입니다.")
 
 st.subheader("AI 종양 장 찾기")
 cls = store.list_ai_histories(AI_CLS_ALGORITHM)

@@ -41,6 +41,7 @@ def needs_attention(cases, users):
 
 
 VERDICTS = ("잘된 사례", "안된 사례", "정답 없음")
+JUDGES = ("종양 의심", "종양 없음", "불확실")
 
 
 def mean(values):
@@ -92,3 +93,10 @@ def cls_summary(histories):
         "정답 없음": sum(hit is None for hit in hits),
         "평균 AUC": mean([a for a in aucs if isinstance(a, (int, float))]),
     }
+
+
+def judge_counts(histories):
+    judges = [features_of(h).get("ai_judge") for h in histories]
+    counts = {judge: judges.count(judge) for judge in JUDGES}
+    counts["판정 없음"] = len(judges) - sum(counts.values())
+    return counts
