@@ -204,3 +204,56 @@ def test_start_review_from_viewer(env):
     next(b for b in at.button if b.label == "검토 시작").click().run()
     assert store.cases["CASE-002"]["status"] == wf.IN_REVIEW
     assert not at.text_area(key="rd_f_CASE-002").disabled
+
+
+class _BoxSam:
+    """가짜 MobileSAM: 박스 가운데에 박스 짧은 변의 1/3 반지름 원을 돌려준다."""
+
+    def __init__(self, *a, **k):
+        pass
+
+    def embed(self, image):
+        return None, 1.0, image.shape[:2]
+
+    def segment_embedded(self, emb, scale, shape, box):
+        import numpy as np
+        x, y, w, h = box
+        yy, xx = np.mgrid[:shape[0], :shape[1]]
+        return (yy - (y + h / 2)) ** 2 + (xx - (x + w / 2)) ** 2 < (min(w, h) / 3) ** 2, 0.9
+
+
+@pytest.fixture
+def box_sam(monkeypatch):
+    import core.ai_seg
+    monkeypatch.setattr(core.ai_seg, "SamOnnx", _BoxSam)
+
+
+def test_ai_judge_yes_draft_goes_to_report(env, box_sam, monkeypatch):
+    """🤖 AI를 켜면 ① 칸에 AI 판정이 나오고, 'AI 소견 가져오기'가 소견·결론 초안을 넣고, 저장하면 [AI 판정]에 남는다.
+    (가짜 PET은 CT 사본이라 HU 범위를 넓혀 '종양 의심'이 나오게 한다)"""
+    import core.ai_judge as aj
+    monkeypatch.setattr(aj, "load_rule", lambda path=None: dict(aj.DEFAULT_RULE, hu_min=-2000, hu_max=5000))
+    store = env["store"]
+    at = open_page(VIEWER, env, vw_case="CASE-001", vw_ai=True, vw_layout="1×1")
+    assert not at.exception
+    res = at.session_state["rd_ai_result"]
+    assert res["judge"] == aj.YES
+    assert any("AI 판정: 종양 의심" in m.value for m in at.markdown)
+    next(b for b in at.button if b.label == "AI 소견 가져오기").click().run()
+    find = at.text_area(key="rd_f_CASE-001").value
+    assert find.startswith("[AI 초안]") and "cm 크기의 종괴" in find and "슬라이스" in find
+    assert "연부조직 육종" in at.text_area(key="rd_c_CASE-001").value
+    at.radio(key="rd_decision_CASE-001").set_value("채택").run()
+    next(b for b in at.button if b.label == "임시저장 (Suspend)").click().run()
+    memo = next(iter(store.memos.values()))
+    assert "[AI 판정]" in memo["content"] and "채택 · 종양 의심" in memo["content"]
+
+
+def test_ai_judge_unsure_gives_no_draft(env, box_sam):
+    """기본 기준에서는 가짜 영상의 HU가 연부조직 범위 밖이라 '불확실' → 초안을 넣지 않고 박스를 다시 그리라고 안내."""
+    at = open_page(VIEWER, env, vw_case="CASE-001", vw_ai=True, vw_layout="1×1")
+    assert at.session_state["rd_ai_result"]["judge"] == "불확실"
+    assert any("박스를 다시 그린" in w.value for w in at.warning)
+    next(b for b in at.button if b.label == "AI 소견 가져오기").click().run()
+    assert "[AI 초안]" not in at.text_area(key="rd_f_CASE-001").value
+    assert any("불확실" in e.value for e in at.error)
