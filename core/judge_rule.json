@@ -1,0 +1,10 @@
+{
+ "min_area_mm2": 50.0,
+ "max_box_fill": 0.95,
+ "min_score": 0.5,
+ "pet_yes": 4.25,
+ "pet_no": 3.8,
+ "hu_min": -100.0,
+ "hu_max": 200.0,
+ "source": "scripts/eval_judge.py · 검증 8명으로 정함 · 시험 8명 정확도 0.875 (잘못된 종양 의심 0.018) · 2026-12-07"
+}
