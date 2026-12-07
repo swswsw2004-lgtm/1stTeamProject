@@ -416,3 +416,31 @@ def test_report_draft_cls_and_tumor_not_in_process():
     assert "ai_cls" not in text and "tumor_volume" not in text
     assert (text.index("[처리 이력]") < text.index("[종양 부피]") < text.index("[AI 종양 장 찾기]")
             < text.index("[AI 분할 결과]") < text.index("[상태 변경]"))
+
+
+def judged(judge, ratio=2.345):
+    f = dict(AI_HISTORY["features"], ai_judge=judge, judge_version="rule-1.1", long_cm=4.2, short_cm=3.1)
+    if ratio is not None:
+        f["pet_hot_ratio"] = ratio
+    return dict(AI_HISTORY, features=f)
+
+
+def test_ai_line_with_judge():
+    line = mm.ai_line(judged("종양 의심"))
+    assert line.endswith("Dice 0.823 (박스 전체 0.612) · 잘된 사례 · AI 판정 종양 의심 (PET 주변 대비 2.3배)")
+
+
+def test_ai_line_judge_without_ratio():
+    assert mm.ai_line(judged("불확실", ratio=None)).endswith("잘된 사례 · AI 판정 불확실")
+
+
+def test_ai_line_without_judge():
+    assert "AI 판정" not in mm.ai_line(AI_HISTORY)
+
+
+def test_report_draft_judge_note():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    with_judge = mm.build_report_draft(case, [judged("종양 없음", 0.8)], [])
+    assert "AI 판정 종양 없음 (PET 주변 대비 0.8배)" in with_judge
+    assert "(AI 판정: 정답 없이 AI 결과와 PET 섭취로 내린 교육용 판단)" in with_judge
+    assert "AI 판정" not in mm.build_report_draft(case, [AI_HISTORY], [])

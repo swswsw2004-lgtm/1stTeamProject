@@ -5,7 +5,8 @@ from streamlit.testing.v1 import AppTest
 
 from core import firebase, review_store
 from core.auth import User
-from core.dashboard import ai_by_input, ai_summary, cls_summary, needs_attention, reviewer_summary, status_counts
+from core.dashboard import (ai_by_input, ai_summary, cls_summary, judge_counts, needs_attention,
+                            reviewer_summary, status_counts)
 from core.workflow import (
     ADMIN, REGISTRAR, REVIEWER,
     RECEIVED, ASSIGNED, IN_REVIEW, COMPLETED, RE_REVIEW,
@@ -290,3 +291,38 @@ def test_page_without_cls(fake):
     at = open_page(ADMIN_USER)
     assert "저장된 AI 종양 장 찾기 결과가 없습니다" in all_text(at)
     assert "맞음" not in {m.label for m in at.metric}
+
+
+def judged(case_id, judge):
+    h = ai(case_id, "CT+PET", "정답 없음")
+    h["features"]["ai_judge"] = judge
+    return h
+
+
+JUDGED = [judged("C3", "종양 의심"), judged("C3", "종양 의심"), judged("C5", "종양 없음"),
+          judged("C5", "불확실"), ai("C6", "CT", "정답 없음")]
+
+
+def test_judge_counts():
+    assert judge_counts(JUDGED) == {"종양 의심": 2, "종양 없음": 1, "불확실": 1, "판정 없음": 1}
+
+
+def test_judge_counts_empty():
+    assert judge_counts([]) == {"종양 의심": 0, "종양 없음": 0, "불확실": 0, "판정 없음": 0}
+
+
+def test_page_shows_judge_counts(fake):
+    fake(ai=JUDGED)
+    at = open_page(ADMIN_USER)
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["종양 의심"] == "2" and metrics["종양 없음"] == "1"
+    assert metrics["불확실"] == "1" and metrics["판정 없음"] == "1"
+    assert any("AI 판정은 정답 없이" in c.value for c in at.caption)
+
+
+def test_page_hides_judge_without_judged_records(fake):
+    fake(ai=AI)
+    at = open_page(ADMIN_USER)
+    assert "종양 의심" not in {m.label for m in at.metric}
+    assert not any("AI 판정은 정답 없이" in c.value for c in at.caption)

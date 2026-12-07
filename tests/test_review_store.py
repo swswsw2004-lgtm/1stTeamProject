@@ -364,3 +364,13 @@ def test_list_ai_histories_by_algorithm(monkeypatch):
     monkeypatch.setattr(store, "_where", lambda *args: calls.append(args) or [])
     store.list_ai_histories("ai_cls")
     assert calls == [("processing_history", "algorithm", "ai_cls")]
+
+
+def test_review_page_shows_ai_judge(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    h = ai_history(5)
+    h["features"].update({"ai_judge": "종양 의심", "pet_hot_ratio": 3.04})
+    store.histories = [h]
+    at = open_page(REVIEWER_USER)
+    assert not at.exception
+    assert "잘된 사례 · AI 판정 종양 의심 (PET 주변 대비 3.0배)" in texts(at)
