@@ -374,3 +374,64 @@ def test_review_page_shows_ai_judge(store, fake_image):
     at = open_page(REVIEWER_USER)
     assert not at.exception
     assert "잘된 사례 · AI 판정 종양 의심 (PET 주변 대비 3.0배)" in texts(at)
+
+
+def saved_report(store, at, content):
+    [t for t in at.text_area if t.label == "리포트 작성"][0].set_value(content)
+    at = click(at, "리포트 저장")
+    report_id = next(m for m in store.memos if store.memos[m]["kind"] == "report")
+    return at, report_id
+
+
+def test_redraft_fills_box_without_saving(store, fake_image):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    at, report_id = saved_report(store, open_page(REVIEWER_USER), "std 63.55773103503718")
+    store.histories = [ai_history(5)]
+    at = open_page(REVIEWER_USER)
+    assert at.text_area(key=f"text_{report_id}").value == "std 63.55773103503718"
+    at = click(at, "최신 초안으로 다시 쓰기")
+    box = at.text_area(key=f"text_{report_id}").value
+    assert "Dice 0.823" in box and "63.55773103503718" not in box
+    assert store.memos[report_id]["content"] == "std 63.55773103503718"
+
+    at = click(at, "수정 저장")
+    report = store.memos[report_id]
+    assert report["content"] == box
+    assert report["edit_log"][0]["prev"] == "std 63.55773103503718"
+
+
+def test_redraft_only_for_report(store):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    at = open_page(REVIEWER_USER)
+    [t for t in at.text_area if t.label == "새 메모"][0].set_value("경계 다시 볼 것")
+    at = click(at, "메모 저장")
+    assert "최신 초안으로 다시 쓰기" not in [b.label for b in at.button]
+    at, _ = saved_report(store, at, "소견: 이상 없음")
+    assert [b.label for b in at.button].count("최신 초안으로 다시 쓰기") == 1
+
+
+def test_redraft_hidden_when_locked(store):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    saved_report(store, open_page(REVIEWER_USER), "소견: 이상 없음")
+    store.cases["C1"]["status"] = COMPLETED
+    at = open_page(REVIEWER_USER)
+    assert not at.exception
+    assert "최신 초안으로 다시 쓰기" not in [b.label for b in at.button]
+
+
+def test_edit_box_follows_new_content(store):
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    at, report_id = saved_report(store, open_page(REVIEWER_USER), "첫 소견")
+    store.memos[report_id]["content"] = "다른 화면에서 고친 소견"
+    at.run()
+    assert at.text_area(key=f"text_{report_id}").value == "다른 화면에서 고친 소견"
+
+
+def test_redraft_hidden_for_reading_report(store):
+    from core.pacs_data import compose_report
+    store.cases["C1"] = make_case("C1", IN_REVIEW, "rev1")
+    at, _ = saved_report(store, open_page(REVIEWER_USER), compose_report("종괴 관찰", "추가 확인 권고"))
+    assert not at.exception
+    assert "최신 초안으로 다시 쓰기" not in [b.label for b in at.button]
+    assert "수정 저장" in [b.label for b in at.button]
+    assert any("판독 뷰어에서 쓴 판독문" in c.value for c in at.caption)

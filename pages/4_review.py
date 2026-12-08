@@ -9,6 +9,7 @@ from core import workflow as wf
 from core.auth import require_login
 from core.firebase import get_db
 from core.history import AI_ALGORITHM, HistoryError, load_result_image
+from core.pacs_data import H_FIND
 from core.review_store import FirestoreReviewStore, group_cases
 
 KST = timezone(timedelta(hours=9))
@@ -154,24 +155,37 @@ def show_edits(memo):
                 st.text(edit["prev"])
 
 
-def edit_form(memo):
+def use_draft(key, draft):
+    st.session_state[key] = draft
+
+
+def edit_form(memo, draft=None):
+    key, base = f"text_{memo['id']}", f"base_{memo['id']}"
+    if st.session_state.get(base) != memo["content"]:
+        st.session_state[base] = memo["content"]
+        st.session_state[key] = memo["content"]
     with st.form(f"edit_{memo['id']}"):
-        text = st.text_area("수정", value=memo["content"], height=200, max_chars=mm.MAX_LENGTH,
-                            key=f"text_{memo['id']}")
+        text = st.text_area("수정", height=200, max_chars=mm.MAX_LENGTH, key=key)
         if st.form_submit_button("수정 저장"):
             finish(mm.edit_memo(store, memo["id"], user, text))
+        if draft is not None:
+            st.form_submit_button("최신 초안으로 다시 쓰기", on_click=use_draft, args=(key, draft))
+            st.caption("수정 칸이 지금 기록으로 만든 초안으로 바뀝니다. 수정 저장을 눌러야 반영됩니다.")
 
 
 st.subheader("요약 리포트")
+draft = mm.build_report_draft(case, histories, store.list_status_logs(case_id)) if can_edit else None
 if report:
     st.caption(f"{names.get(report['author_uid'], report['author_uid'])} · "
                f"마지막 수정 {to_kst(report['updated_at'])}")
     st.text(report["content"])
     if can_edit:
-        edit_form(report)
+        from_reading = H_FIND in report["content"]
+        edit_form(report, None if from_reading else draft)
+        if from_reading:
+            st.caption("판독 뷰어에서 쓴 판독문이라 최신 초안으로 다시 쓰기는 보이지 않습니다.")
     show_edits(report)
 elif can_edit:
-    draft = mm.build_report_draft(case, histories, store.list_status_logs(case_id))
     with st.form("new_report", clear_on_submit=True):
         text = st.text_area("리포트 작성", value=draft, height=300, max_chars=mm.MAX_LENGTH)
         if st.form_submit_button("리포트 저장", type="primary"):

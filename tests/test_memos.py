@@ -444,3 +444,11 @@ def test_report_draft_judge_note():
     assert "AI 판정 종양 없음 (PET 주변 대비 0.8배)" in with_judge
     assert "(AI 판정: 정답 없이 AI 결과와 PET 섭취로 내린 교육용 판단)" in with_judge
     assert "AI 판정" not in mm.build_report_draft(case, [AI_HISTORY], [])
+
+
+def test_report_draft_has_no_blank_lines():
+    case = {"case_id": "C1", "status": IN_REVIEW}
+    text = mm.build_report_draft(case, [CLS_HISTORY, TUMOR_HISTORY, judged("종양 의심")], [])
+    assert "\n\n" not in text
+    assert all(line.strip() for line in text.splitlines())
+    assert text.endswith("[소견]")
