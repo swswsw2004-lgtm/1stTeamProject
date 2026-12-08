@@ -257,3 +257,22 @@ def test_ai_judge_unsure_gives_no_draft(env, box_sam):
     next(b for b in at.button if b.label == "AI 소견 가져오기").click().run()
     assert "[AI 초안]" not in at.text_area(key="rd_f_CASE-001").value
     assert any("불확실" in e.value for e in at.error)
+
+
+def test_viewer_exam_date_matches_worklist(env):
+    """판독 뷰어 환자 줄과 검사 탭의 검사일 = 케이스에 등록된 검사일 (워크리스트·검토 업무와 같은 값).
+    DICOM 촬영 날짜는 다를 때만 '(촬영 …)'으로 옆에 작게 보여 준다."""
+    at = open_page(VIEWER, env, vw_case="CASE-001")
+    assert not at.exception
+    bar = next(m.value for m in at.markdown if m.value.startswith('<div class="pt-bar">'))
+    assert "검사일 <b>2004-01-19</b>" in bar
+    assert any("20040119" in m.value for m in at.markdown if m.value.startswith('<div class="study-tab">'))
+
+
+def test_viewer_shows_dicom_date_separately(env, monkeypatch):
+    """DICOM 촬영 날짜가 등록 검사일과 다르면 환자 줄에 '(촬영 …)'으로 따로 보이고, 내려받는 판독문에도 둘 다 적힌다."""
+    import core.pacs_ui
+    monkeypatch.setattr(core.pacs_ui, "study_date", lambda header: "2000-09-07")
+    at = open_page(VIEWER, env, vw_case="CASE-001")
+    bar = next(m.value for m in at.markdown if m.value.startswith('<div class="pt-bar">'))
+    assert "검사일 <b>2004-01-19</b>" in bar and "(촬영 2000-09-07)" in bar
