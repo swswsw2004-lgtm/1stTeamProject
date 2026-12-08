@@ -1,0 +1,11 @@
+opencv-python-headless
+numpy
+pydicom
+matplotlib
+pytest
+streamlit==1.67.0
+firebase-admin
+requests
+pandas
+plotly
+onnxruntime

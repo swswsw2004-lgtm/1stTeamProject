@@ -1,0 +1,11 @@
+# 판독실 콘솔 느낌의 어두운 회색 테마 (앱 전체 적용)
+[theme]
+base = "dark"
+primaryColor = "#9AD0EC"              # 강조색: 옅은 하늘색 (선택, 슬라이더, 버튼)
+backgroundColor = "#1B1F24"           # 본문 배경: 어두운 회색 (판독실 눈부심 방지)
+secondaryBackgroundColor = "#2B3036"  # 사이드바, 입력 상자, 패널
+textColor = "#D6DEE8"
+font = "sans serif"
+
+[client]
+toolbarMode = "minimal"   # 오른쪽 위 Deploy 버튼 숨김 (위쪽 공통 줄과 겹치지 않게)
