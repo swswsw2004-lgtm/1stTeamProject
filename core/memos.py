@@ -207,28 +207,27 @@ def build_report_draft(case, histories, status_logs):
         f"케이스: {case['case_id']} (환자 {case.get('patient_id') or '-'})",
         f"검사: {case.get('exam_type') or '-'} / {case.get('exam_date') or '-'}",
         f"현재 상태: {STATUS_NAMES.get(case.get('status'), case.get('status'))}",
-        "",
         "[처리 이력]",
     ]
     if not others:
         lines.append("- 없음")
     lines += [history_line(h) for h in others]
 
-    lines += ["", "[종양 부피]"]
+    lines.append("[종양 부피]")
     if not tumors:
         lines.append("- 없음")
     else:
         lines.append(tumor_line(tumors[-1]))
         lines.append("(정답(RTSTRUCT) 윤곽으로 계산한 교육용 값, 가장 최근 기록)")
 
-    lines += ["", "[AI 종양 장 찾기]"]
+    lines.append("[AI 종양 장 찾기]")
     if not cls_histories:
         lines.append("- 없음")
     else:
         lines += ai_models(cls_histories)
         lines += [cls_line(h) for h in cls_histories]
 
-    lines += ["", "[AI 분할 결과]"]
+    lines.append("[AI 분할 결과]")
     if not ai_histories:
         lines.append("- 없음")
     else:
@@ -238,7 +237,7 @@ def build_report_draft(case, histories, status_logs):
         if any((h.get("features") or {}).get("ai_judge") for h in ai_histories):
             lines.append("(AI 판정: 정답 없이 AI 결과와 PET 섭취로 내린 교육용 판단)")
 
-    lines += ["", "[상태 변경]"]
+    lines.append("[상태 변경]")
     if not status_logs:
         lines.append("- 없음")
     for log in sorted(status_logs, key=lambda log: sort_key(log.get("at"))):
@@ -248,5 +247,5 @@ def build_report_draft(case, histories, status_logs):
             line += f" (사유: {log['reason']})"
         lines.append(line)
 
-    lines += ["", "[소견]", ""]
+    lines.append("[소견]")
     return "\n".join(lines)
