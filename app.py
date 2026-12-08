@@ -27,29 +27,42 @@ DATA_NOTICE = (
 )
 
 
-# 로그인 화면에서는 사이드바 칸과 여닫기 버튼을 숨긴다.
-# 다른 화면에서 로그아웃하면 Streamlit이 이전 화면의 빈 사이드바를 남겨 두는 경우가 있어서 (12/3 발견)
-HIDE_SIDEBAR = """<style>
+LOGIN_STYLE = """<style>
 [data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"] {
     display: none;
 }
+.block-container {padding-top: 6rem;}
+.login-brand {text-align: center; color: #E2E8F0; font-size: 2.1rem; font-weight: 800; letter-spacing: 0.02em;}
+.login-brand span {color: #9AD0EC;}
+.login-sub {text-align: center; color: #9AA6B2; font-size: 0.9rem; margin: 0.4rem 0 2.2rem;}
+.login-head {background: #2B3036; border: 1px solid #3A414A; border-bottom: none; border-radius: 6px 6px 0 0;
+             padding: 0.65rem 1.1rem; color: #C5CED8; font-size: 0.9rem; font-weight: 600;}
+.st-key-login_box [data-testid="stForm"] {border: 1px solid #3A414A; border-radius: 0 0 6px 6px;
+             padding: 1.2rem 1.1rem 1.1rem;}
+.st-key-login_box button p {color: #12161B; font-weight: 600;}
+.login-foot {text-align: center; color: #7D8A99; font-size: 0.75rem; line-height: 1.6; margin-top: 3rem;}
 </style>"""
 
 
 def login_page():
-    st.markdown(HIDE_SIDEBAR, unsafe_allow_html=True)
-    st.title("🩻 PET/CT 융합 기반 교육용 웹 PACS")
-    with st.form("login_form"):
-        email = st.text_input("이메일")
-        password = st.text_input("비밀번호", type="password")
-        submitted = st.form_submit_button("로그인", type="primary")
-    if submitted:
-        try:
-            login(email, password)
-            st.rerun()  # 로그인 성공 → 메뉴가 있는 화면으로 다시 그림
-        except AuthError as e:
-            st.error(str(e))
-    st.caption(DATA_NOTICE)
+    st.markdown(LOGIN_STYLE, unsafe_allow_html=True)
+    st.markdown('<div class="login-brand">PET/CT <span>Web PACS</span></div>'
+                '<div class="login-sub">교육용 PET/CT 융합 판독 시스템</div>', unsafe_allow_html=True)
+    _, mid, _ = st.columns([1.4, 1, 1.4])
+    with mid:
+        st.markdown('<div class="login-head">계정 로그인</div>', unsafe_allow_html=True)
+        with st.container(key="login_box"):
+            with st.form("login_form"):
+                email = st.text_input("이메일", placeholder="name@example.com")
+                password = st.text_input("비밀번호", type="password")
+                submitted = st.form_submit_button("로그인", type="primary", width="stretch")
+        if submitted:
+            try:
+                login(email, password)
+                st.rerun()
+            except AuthError as e:
+                st.error(str(e))
+    st.markdown(f'<div class="login-foot">{DATA_NOTICE}</div>', unsafe_allow_html=True)
 
 
 def home_page():
