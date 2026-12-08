@@ -4,7 +4,7 @@
 위치: pages/6_reading.py
 
 화면 구성 (ViewRex 같은 병원 PACS 뷰어 참고: 검은 화면, 아이콘 도구 줄, 여러 장 격자, 선택 칸 하늘색 테두리)
-  ┌ 환자 줄: ◀ 워크리스트 · 케이스 ID · 환자 · 검사일 · 상태 · 판독의 ─────────────┐
+  ┌ 환자 줄: ◀ 워크리스트 · 케이스 ID · 환자 · 검사일(등록값, 촬영일) · 상태 · 판독의 ─────────────┐
   ├ 시리즈 스트립: [검사 탭(주황)] [CT 썸네일] [PET MIP] [RTSTRUCT] … (누르면 그 시리즈, 노란 테두리) ┤
   ├ 도구 줄: [1×1 2×2 3×3 MPR PET/CT] [연부 좁게 폐 뼈] [＋ － 1:1] [ROI PET 정답 종양장 AI] [판독] ┤
   │ 영상 격자 (지금 장은 하늘색 테두리)                        │ ROI 측정 · AI 설정   │
@@ -272,14 +272,21 @@ st.markdown("<style>" + "\n".join(css) + "</style>", unsafe_allow_html=True)
 # 환자 줄 + 도구 줄
 # ---------------------------------------------------------------
 status = case.get("status")
-date = study_date(ct.header) or case.get("exam_date") or "-"
+# 날짜 두 가지를 구분한다 (예전엔 DICOM 날짜를 '검사일'로 보여 줘서 워크리스트·검토 업무 화면과 달랐음)
+#   검사일 = 케이스에 등록된 검사일(Firestore exam_date) → 워크리스트·검토 업무·리포트와 같은 값
+#   촬영일 = 영상 파일 안의 DICOM StudyDate → 영상 위 글자(오버레이)에만 씀 (공개 데이터라 실제 날짜가 아닐 수 있음)
+exam_date = case.get("exam_date") or study_date(ct.header) or "-"
+shot_date = study_date(ct.header) or "-"
+date = shot_date if shot_date != "-" else exam_date          # 영상 오버레이용
 hdr = st.columns([1.1, 9], vertical_alignment="center")
 try:
     hdr[0].page_link("pages/7_worklist.py", label="워크리스트", icon="📋", use_container_width=True)
 except Exception:          # 화면 하나만 따로 실행할 때(테스트)는 이동할 메뉴가 없음
     hdr[0].caption("📋 워크리스트")
 hdr[1].markdown(f'<div class="pt-bar"><span class="id">{case_id}</span><span>환자 <b>{patient}</b></span>'
-                f'<span>검사일 <b>{date}</b> · {case.get("exam_type") or "-"}</span>'
+                f'<span>검사일 <b>{exam_date}</b> · {case.get("exam_type") or "-"}'
+                + (f' <small title="영상 파일(DICOM)에 적힌 촬영 날짜">(촬영 {shot_date})</small>'
+                   if shot_date not in ("-", exam_date) else "") + '</span>'
                 f'<span>{ct_doc["description"]} · <b>{n}</b> IM</span>'
                 f'<span>상태 <b>{wf.STATUS_NAMES.get(status, status)}</b></span>'
                 f'<span>판독의 <b>{names.get(case.get("assignee"), "-")}</b></span>'
@@ -325,7 +332,7 @@ m = len(series_list)
 with st.container(key="strip"):
     cells = st.columns([1.7] + [0.85] * m + [max(0.4, 9 - 0.85 * m)])
     cells[0].markdown(f'<div class="study-tab">{case_id}, {patient}<br>'
-                      f'<span>{date.replace("-", "")}, {",".join(sorted({x["modality"][:2] for x in series_list}))}'
+                      f'<span>{exam_date.replace("-", "")}, {",".join(sorted({x["modality"][:2] for x in series_list}))}'
                       f' · 시리즈 {m}</span></div>', unsafe_allow_html=True)
     for i, (cell, s) in enumerate(zip(cells[1:], series_list)):
         with cell.container(key=f"serbox_{i}"):
@@ -796,7 +803,7 @@ with w_right.container(border=True):
             (st.success if ok else st.warning)(msg)
 
     final = "\n".join([
-        f"[케이스] {case_id}   [환자] {patient}   [검사] CT {ct_doc['description']} ({date})",
+        f"[케이스] {case_id}   [환자] {patient}   [검사] {case.get('exam_type') or 'CT'} 검사일 {exam_date} (CT {ct_doc['description']}, 촬영 {shot_date})",
         f"[판독의] {names.get(case.get('assignee'), user.name or user.email)}   [상태] {wf.STATUS_NAMES.get(status, status)}",
         "", report_text(), "", "※ 교육용 모의 판독이며 진단에 쓰지 않습니다."])
     st.download_button("판독문 내려받기", final, file_name=f"report_{case_id}.txt", use_container_width=True)
